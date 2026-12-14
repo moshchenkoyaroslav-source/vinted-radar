@@ -1,16 +1,22 @@
 # vinted-radar
 
-Бот для отслеживания объявлений на Vinted. Сейчас: только проверка доступа.
+Личный бот для Vinted: следит за брендами и вещами, находит выгодные
+объявления и шлёт их в Telegram. Работает на Raspberry Pi.
 
-## Запуск проверки
+План разработки: [docs/PLAN.md](docs/PLAN.md).
+
+## Сейчас в репозитории (этап проверки)
+
+| Скрипт | Что делает |
+|---|---|
+| `check_access.py` | Один поиск, печатает объявления |
+| `diagnose.py` | Полная проверка: фильтры, страницы, лайки, стабильность |
+| `capture.py` | Проверяет новый JSON API и сохраняет образцы ответов в `fixtures.zip` |
 
 ```bash
-python3 -m venv venv
-source venv/bin/activate      # Windows: venv\Scripts\activate
 pip install -r requirements.txt
-python check_access.py "nike"
-python check_access.py "carhartt jacket" --max-price 60
+python capture.py
 ```
 
-Скрипт печатает статус ответов Vinted и первые объявления.
-Запускать с домашнего интернета (без VPN), лучше из Германии.
+Запускать с домашнего интернета (без VPN). На Windows перед запуском:
+`$env:PYTHONUTF8=1`.
