@@ -1,22 +1,57 @@
 #!/usr/bin/env python3
 """Минимальная проверка: пускает ли Vinted наши запросы и что отдаёт.
 
-Использование:
+Берёт обычную страницу поиска /catalog (внутреннего API на vinted.de нет)
+и разбирает карточки объявлений из HTML.
+
     python check_access.py                      # поиск "nike", vinted.de
-    python check_access.py "carhartt jacket"    # свой запрос
-    python check_access.py "stone island" --domain vinted.de --max-price 80
+    python check_access.py "carhartt jacket" --max-price 60
 """
 import argparse
+import html
+import re
 import sys
 
 from curl_cffi import requests
 
+CARD_RE = re.compile(r'data-testid="product-item-id-(\d+)"')
+PRICE_TAIL_RE = re.compile(r", ([\d.,]+)\s*(\S+), ([\d.,]+)\s*\S+$")
 
-def price_of(item):
-    p = item.get("price")
-    if isinstance(p, dict):  # новый формат: {"amount": "12.0", "currency_code": "EUR"}
-        return f"{p.get('amount')} {p.get('currency_code', '')}".strip()
-    return f"{p} {item.get('currency', '')}".strip()  # старый формат: строка
+
+def parse_label(label):
+    """'Title, brand: Nike, condition: Good, size: M, 7.00 €, 8.05 €' -> dict"""
+    out = {"title": label, "brand": None, "condition": None, "size": None,
+           "price": None, "total": None, "currency": None}
+    m = PRICE_TAIL_RE.search(label)
+    if m:
+        out["price"], out["currency"], out["total"] = m.group(1), m.group(2), m.group(3)
+        label = label[: m.start()]
+    for key, marker in (("size", ", size: "), ("condition", ", condition: "),
+                        ("brand", ", brand: ")):
+        if marker in label:
+            label, _, val = label.rpartition(marker)
+            out[key] = val
+    out["title"] = label
+    return out
+
+
+def parse_cards(page):
+    """Список объявлений из HTML страницы каталога."""
+    marks = list(CARD_RE.finditer(page))
+    items = []
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(page)
+        card = page[m.start():end]
+        link = re.search(r'href="(/items/\d+-[^"?]+)', card)
+        label = re.search(r'title="([^"]+)"', card) or re.search(r'alt="([^"]+)"', card)
+        img = re.search(r'<img[^>]+src="(https://[^"]+)"', card)
+        if not (link and label):
+            continue
+        item = parse_label(html.unescape(label.group(1)))
+        item.update(id=m.group(1), url="https://www.vinted.de" + link.group(1),
+                    photo=img.group(1) if img else None)
+        items.append(item)
+    return items
 
 
 def main():
@@ -28,48 +63,35 @@ def main():
     args = ap.parse_args()
 
     base = f"https://www.{args.domain}"
-    # impersonate="chrome" — TLS-отпечаток настоящего Chrome, иначе защита режет сразу
     s = requests.Session(impersonate="chrome")
 
     print(f"1) Открываю {base} (получаю куки)...")
     r = s.get(base, timeout=30)
-    print(f"   статус: {r.status_code}, куки: {list(s.cookies.keys())}")
-    if r.status_code != 200:
-        print("   !! Главная страница не открылась — вероятно, блок по IP/защита.")
-        sys.exit(1)
-
-    params = {
-        "search_text": args.query,
-        "order": "newest_first",
-        "per_page": 20,
-    }
-    if args.max_price:
-        params["price_to"] = args.max_price
-
-    print(f"2) Запрашиваю каталог: {params}")
-    r = s.get(f"{base}/api/v2/catalog/items", params=params, timeout=30,
-              headers={"Accept": "application/json, text/plain, */*"})
     print(f"   статус: {r.status_code}")
     if r.status_code != 200:
-        print("   !! Каталог не отдался. Начало ответа:")
-        print("   " + r.text[:300].replace("\n", " "))
+        print("   !! Главная не открылась - вероятно, блок по IP/защита.")
         sys.exit(1)
 
-    try:
-        items = r.json().get("items", [])
-    except Exception:
-        print("   !! Ответ не JSON (скорее всего страница-капча). Начало:")
-        print("   " + r.text[:300].replace("\n", " "))
+    params = {"search_text": args.query, "order": "newest_first"}
+    if args.max_price:
+        params["price_to"] = args.max_price
+    print(f"2) Страница поиска: {params}")
+    r = s.get(f"{base}/catalog", params=params, timeout=30)
+    print(f"   статус: {r.status_code}, размер: {len(r.text)}")
+    if r.status_code != 200:
+        print("   !! " + r.text[:300].replace("\n", " "))
         sys.exit(1)
 
-    print(f"   объявлений получено: {len(items)}\n")
+    items = parse_cards(r.text)
+    print(f"   объявлений разобрано: {len(items)}\n")
     for it in items[: args.limit]:
-        print(f"- {it.get('title')}")
-        print(f"  бренд: {it.get('brand_title')} | размер: {it.get('size_title')} "
-              f"| состояние: {it.get('status')} | цена: {price_of(it)} "
-              f"| ♥ {it.get('favourite_count')}")
-        print(f"  {it.get('url')}")
-    print("\nOK: доступ работает." if items else "\nОтвет пустой — пришлите мне вывод.")
+        print(f"- {it['title']}")
+        print(f"  бренд: {it['brand']} | размер: {it['size']} | состояние: "
+              f"{it['condition']} | цена: {it['price']} {it['currency']} "
+              f"(с защитой: {it['total']})")
+        print(f"  {it['url']}")
+    print("\nOK: доступ и разбор работают." if items else
+          "\nНичего не разобрано - пришлите мне вывод.")
 
 
 if __name__ == "__main__":
