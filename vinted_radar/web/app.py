@@ -1,6 +1,7 @@
 """Веб-интерфейс (FastAPI + Jinja2 + htmx) и REST API для расширения Chrome."""
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
@@ -17,7 +18,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from ..config import DEFAULTS
 from ..engine.watch import DELIVER_MODES, Watch
 from ..notify.formatter import country_flag
-from ..util import fmt_money, human_age, now
+from ..util import fmt_money, human_age, median, now
 from ..vinted.errors import VintedError
 from ..vinted.models import CONDITIONS
 from ..vinted.url_parser import UrlError, parse_vinted_url
@@ -65,8 +66,13 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
     env = templates.env
     env.filters["money"] = lambda v: fmt_money(v)
     env.filters["ago"] = lambda ts: human_age(now() - ts) if ts else "—"
+    env.filters["until"] = lambda ts: human_age(ts - now()) if ts else "—"
     env.filters["dt"] = lambda ts: datetime.fromtimestamp(ts).strftime("%d.%m %H:%M") if ts else "—"
     env.filters["flag"] = country_flag
+    env.filters["num"] = lambda v: "" if v is None else (f"{v:g}" if isinstance(v, float) else v)
+    env.filters["date"] = lambda ts: datetime.fromtimestamp(ts).strftime("%d.%m.%Y") if ts else ""
+    env.filters["isodate"] = lambda ts: datetime.fromtimestamp(ts).strftime("%Y-%m-%d") if ts else ""
+    env.filters["med"] = lambda vals: median(vals) if vals else None
     env.filters["cond"] = lambda cid, txt=None: CONDITIONS.get(cid) or txt or ""
     env.filters["jsonload"] = lambda s: json.loads(s) if s else []
     env.globals["CONDITIONS"] = CONDITIONS
@@ -115,8 +121,9 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
     async def login(request: Request, password: str = Form(""), next: str = Form("/")):
         if verify_password(password, db.get_setting("web_password_hash")):
             request.session["auth"] = True
-            return RedirectResponse(next if next.startswith("/") else "/", status_code=303)
-        time.sleep(1)
+            safe = next if next.startswith("/") and not next.startswith("//") else "/"
+            return RedirectResponse(safe, status_code=303)
+        await asyncio.sleep(1)
         return templates.TemplateResponse(request, "login.html", {"next": next, "error": "Неверный пароль"},
                                           status_code=401)
 

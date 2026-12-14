@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}vinted-radar{% endblock %}</title>
+<link rel="icon" href="/static/favicon.svg">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/htmx.min.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header><nav class="nav">
+  <a class="logo" href="/">📡 vinted-radar</a>
+  {% for key, label in [("dashboard","Главная"),("feed","Находки"),("watches","Наблюдения"),("tracked","Слежу"),("deals","Мои сделки"),("stats","Статистика"),("blocklist","Блок-лист"),("settings","Настройки")] %}
+    <a class="tab {% if nav == key %}on{% endif %}" href="{{ '/' if key == 'dashboard' else '/' ~ key }}">{{ label }}</a>
+  {% endfor %}
+  <span class="right">
+    {% if blocked %}<span class="pill err">⛔ пауза Vinted</span>{% endif %}
+    <form method="post" action="/settings/pause" style="margin:0">
+      <button class="sm" title="Глобальная пауза опроса">{{ "▶️ Продолжить" if paused else "⏸ Пауза" }}</button>
+    </form>
+    {% if has_password %}<a class="btn sm" href="/logout">Выйти</a>{% endif %}
+  </span>
+</nav></header>
+<main>
+{% if paused %}<div class="alert warn">⏸ Опрос на паузе — новые объявления не проверяются.</div>{% endif %}
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

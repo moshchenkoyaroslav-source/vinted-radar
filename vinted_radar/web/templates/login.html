@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Вход — vinted-radar</title><link rel="stylesheet" href="/static/style.css"><link rel="icon" href="/static/favicon.svg"></head>
+<body><main style="max-width:360px;margin-top:12vh">
+<div class="panel"><h1>📡 vinted-radar</h1>
+<form method="post" action="/login">
+  <input type="hidden" name="next" value="{{ next }}">
+  <label>Пароль</label><input type="password" name="password" autofocus>
+  {% if error %}<p class="err">{{ error }}</p>{% endif %}
+  <p><button class="primary">Войти</button></p>
+</form></div></main></body></html>

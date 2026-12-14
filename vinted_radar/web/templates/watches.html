@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="row" style="justify-content:space-between"><h1>Наблюдения</h1>
+  <div class="row"><a class="btn primary" href="/watches/new">+ Новое</a></div></div>
+<div class="panel">
+  <form class="row" method="get" action="/watches/new">
+    <input name="url" placeholder="Быстро: вставьте ссылку поиска Vinted (настройте фильтры на сайте и скопируйте адрес)" style="flex:1">
+    <button>Создать из ссылки</button>
+  </form>
+</div>
+<div class="panel">
+<table>
+<tr><th></th><th>Наблюдение</th><th>Режим</th><th>Медиана</th><th>Найдено / отпр.</th><th>Опрос</th><th></th></tr>
+{% for r, w, med, n in rows %}
+<tr>
+  <td><form method="post" action="/watches/{{ r.id }}/toggle"><button class="sm" title="Вкл/выкл">{{ '▶️' if r.active else '⏸' }}</button></form></td>
+  <td><a href="/watches/{{ r.id }}/edit"><b>#{{ r.id }} {{ w.name }}</b></a><br>
+    <span class="muted">{% if w.query %}«{{ w.query }}» {% endif %}{% if w.brand_names %}· {{ w.brand_names|join(', ') }} {% endif %}{% if w.price_to %}· до {{ w.price_to }} € {% endif %}{% if w.size_labels %}· {{ w.size_labels|join(', ') }} {% endif %}{% if w.only_deals %}· только выгодные{% endif %}</span>
+    {% if r.last_error %}<br><span class="err">⚠ {{ r.last_error }}</span>{% endif %}</td>
+  <td><form method="post" action="/watches/{{ r.id }}/mode"><select name="deliver" onchange="this.form.submit()" style="width:auto">
+    {% for m in DELIVER_MODES %}<option value="{{ m }}" {{ 'selected' if w.deliver == m }}>{{ MODE_LABEL[m] }}</option>{% endfor %}</select></form></td>
+  <td>{% if med %}{{ med|money }}<br><span class="muted">n={{ n }}</span>{% else %}<span class="muted">мало данных ({{ n }})</span>{% endif %}</td>
+  <td><a href="/feed?watch={{ r.id }}">{{ r.found }}</a> / {{ r.sent }}<br><a class="muted" href="/feed?watch={{ r.id }}&state=rejected">отсеянные</a></td>
+  <td class="muted">каждые {{ w.interval_min }} мин<br>{{ r.last_run_at|ago }} назад</td>
+  <td class="row">
+    <a class="btn sm" href="/watches/{{ r.id }}/edit">✏️</a>
+    <form method="post" action="/watches/{{ r.id }}/run"><button class="sm" title="Опросить сейчас">⚡</button></form>
+    <form method="post" action="/watches/{{ r.id }}/duplicate"><button class="sm" title="Копия">⧉</button></form>
+    <form method="post" action="/watches/{{ r.id }}/delete" data-confirm="Удалить наблюдение «{{ w.name }}»?"><button class="sm danger">🗑</button></form>
+  </td>
+</tr>
+{% else %}<tr><td colspan="7" class="muted">Пока нет наблюдений.</td></tr>{% endfor %}
+</table>
+</div>
+<p class="hint">⚡ — опросить вне очереди. Изменение условий поиска запускает «тихий» проход заново: бот запомнит текущие объявления и пришлёт только новые.</p>
+{% endblock %}

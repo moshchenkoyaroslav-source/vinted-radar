@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ ('Наблюдение #' ~ w.id) if w.id else 'Новое наблюдение' }}</h1>
+{% if note %}<div class="alert warn">{{ note }}</div>{% endif %}
+<div class="panel">
+  <b>Из ссылки Vinted</b> <span class="hint">— настройте поиск и фильтры на vinted.de, скопируйте адрес и вставьте сюда</span>
+  <div class="row" style="margin-top:6px"><input id="paste-url" placeholder="https://www.vinted.de/catalog?search_text=…" style="flex:1"><button type="button" id="paste-btn">Перенести фильтры</button></div>
+  <div id="paste-result" class="hint"></div>
+</div>
+<form method="post" action="/watches/save" id="watch-form">
+<input type="hidden" name="id" value="{{ w.id or '' }}">
+<input type="hidden" name="source_url" value="{{ w.source_url }}">
+<div class="panel"><b>Что ищем</b>
+  <div class="grid form">
+    <div><label>Название</label><input name="name" value="{{ w.name if w.id else '' }}" placeholder="например: Carhartt куртки L"></div>
+    <div><label>Текст поиска</label><input name="query" value="{{ w.query }}" placeholder="напр. carhartt detroit jacket"></div>
+    <div><label>Найти бренд на Vinted</label><input id="brand-search" placeholder="начните вводить: carh…"><div class="brands-suggest" id="brand-suggest"></div></div>
+    <div><label>Бренды — точное совпадение (названия)</label><input name="brand_names" value="{{ w.brand_names|join(', ') }}" placeholder="напр. Carhartt, Carhartt WIP"></div>
+    <div><label>Id брендов Vinted (фильтр на стороне Vinted)</label><input name="brand_ids" value="{{ w.brand_ids|join(', ') }}" placeholder="заполнится из поиска бренда"></div>
+    <div><label>Id категорий</label><input name="catalog_ids" value="{{ w.catalog_ids|join(', ') }}" placeholder="из ссылки Vinted"></div>
+  </div>
+</div>
+<div class="panel"><b>Цена, размер, состояние</b>
+  <div class="grid form">
+    <div><label>Цена от, €</label><input name="price_from" value="{{ w.price_from|num }}"></div>
+    <div><label>Цена до, €</label><input name="price_to" value="{{ w.price_to|num }}"></div>
+    <div><label>Макс. с защитой покупателя, €</label><input name="max_total" value="{{ w.max_total|num }}"></div>
+    <div><label>Размеры (как на Vinted)</label><input name="size_labels" value="{{ w.size_labels|join(', ') }}" placeholder="напр. M, L, 42"></div>
+    <div><label>Id размеров Vinted</label><input name="size_ids" value="{{ w.size_ids|join(', ') }}"></div>
+    <div><label>Id цветов / материалов</label><div class="row"><input name="color_ids" value="{{ w.color_ids|join(', ') }}" placeholder="цвета" style="flex:1"><input name="material_ids" value="{{ w.material_ids|join(', ') }}" placeholder="материалы" style="flex:1"></div></div>
+  </div>
+  <label>Состояние</label>
+  <div class="row">{% for cid, label in CONDITIONS.items() %}<label class="chk"><input type="checkbox" name="status_ids" value="{{ cid }}" {{ 'checked' if cid in w.status_ids }}> {{ label }}</label>{% endfor %}</div>
+</div>
+<div class="panel"><b>Слова</b>
+  <div class="grid form">
+    <div><label>Обязательные слова</label><input name="include" value="{{ w.include|join(', ') }}" placeholder="напр. jacket|jacke, detroit"><div class="hint">через запятую — все обязательны; a|b — любое из; слово* — начало слова</div></div>
+    <div><label>Исключающие слова</label><input name="exclude" value="{{ w.exclude|join(', ') }}" placeholder="напр. kids, damen, bundle"></div>
+  </div>
+  <div class="row">
+    <label class="chk"><input type="checkbox" name="skip_fakes" {{ 'checked' if w.skip_fakes }}> Отсеивать вероятные фейки</label>
+    <label class="chk"><input type="checkbox" name="skip_damaged" {{ 'checked' if w.skip_damaged }}> Отсеивать с дефектами (иначе — пометка ⚠️)</label>
+  </div>
+</div>
+<div class="panel"><b>Выгодность и перепродажа</b>
+  <div class="grid form">
+    <div><label class="chk"><input type="checkbox" name="only_deals" {{ 'checked' if w.only_deals }}> Только ниже рынка (💰/🔥)</label></div>
+    <div><label>Мин. скидка к медиане, %</label><input name="min_deal_pct" value="{{ w.min_deal_pct|num }}"></div>
+    <div><label>Моя цена перепродажи, €</label><input name="resale_price" value="{{ w.resale_price|num }}"><div class="hint">для расчёта маржи; пусто — по медиане</div></div>
+    <div><label>Доставка, €</label><input name="shipping_cost" value="{{ w.shipping_cost|num }}"></div>
+    <div><label class="chk"><input type="checkbox" name="track_hot" {{ 'checked' if w.track_hot }}> Сообщать, если вещь быстро набирает лайки</label></div>
+  </div>
+</div>
+<div class="panel"><b>Продавец</b>
+  <div class="grid form">
+    <div><label>Мин. рейтинг (0–5)</label><input name="seller_min_rating" value="{{ w.seller_min_rating|num }}"></div>
+    <div><label>Мин. отзывов</label><input name="seller_min_reviews" value="{{ w.seller_min_reviews|num }}"></div>
+    <div><label>Страны продавца</label><input name="seller_countries" value="{{ w.seller_countries|join(', ') }}" placeholder="напр. DE, AT, NL"></div>
+    <div><label class="chk"><input type="checkbox" name="skip_business" {{ 'checked' if w.skip_business }}> Без бизнес-продавцов</label></div>
+  </div>
+  <div class="hint">Фильтры продавца требуют доп. запросов к Vinted (до 5 за опрос, кэш 7 дней).</div>
+</div>
+<div class="panel"><b>Расписание и уведомления</b>
+  <div class="grid form">
+    <div><label>Интервал опроса, мин (≥ 2)</label><input name="interval_min" value="{{ w.interval_min|num }}"></div>
+    <div><label>Не старше, ч</label><input name="max_age_hours" value="{{ w.max_age_hours|num }}"><div class="hint">отсекает старые объявления, поднятые в выдаче</div></div>
+    <div><label>Уведомления</label><select name="deliver">{% for m in DELIVER_MODES %}<option value="{{ m }}" {{ 'selected' if w.deliver == m }}>{{ MODE_LABEL[m] }}</option>{% endfor %}</select></div>
+    <div><label class="chk"><input type="checkbox" name="active" {{ 'checked' if w.active }}> Активно</label></div>
+  </div>
+  <label>Заметка</label><input name="note" value="{{ w.note }}">
+</div>
+<div class="row">
+  <button class="primary">💾 Сохранить</button>
+  <button type="button" hx-post="/watches/preview" hx-include="#watch-form" hx-target="#preview" hx-indicator="#preview-spin">🧪 Проверить сейчас <span class="spin" id="preview-spin">⏳</span></button>
+  <a class="btn" href="/watches">Отмена</a>
+</div>
+</form>
+<div id="preview" style="margin-top:16px"></div>
+{% endblock %}

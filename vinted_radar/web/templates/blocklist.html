@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Блок-лист</h1>
+<div class="panel">
+<form class="row" method="post" action="/blocklist/add">
+  <select name="kind" style="width:auto"><option value="seller">Продавец (логин)</option><option value="word">Слово</option><option value="brand">Бренд</option></select>
+  <input name="value" placeholder="значение (можно несколько через запятую)" style="flex:1">
+  <input name="note" placeholder="заметка" style="width:200px">
+  <button class="primary">Добавить</button>
+</form>
+<p class="hint">Действует на все наблюдения. Слова работают как исключающие (поддерживают a|b и слово*).</p>
+</div>
+<div class="panel"><table>
+{% for r in rows %}<tr><td>{{ {'seller':'👤 продавец','word':'🔤 слово','brand':'🏷 бренд'}.get(r.kind) }}</td><td><b>{{ r.value }}</b></td><td class="muted">{{ r.note or '' }}</td><td class="muted">{{ r.created_at|dt }}</td>
+<td><form method="post" action="/blocklist/{{ r.id }}/delete"><button class="sm">✖</button></form></td></tr>
+{% else %}<tr><td class="muted">Пусто.</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

@@ -1,0 +1,6 @@
+{% from "_card.html" import card %}
+{% for r in rows %}{{ card(r, show_reason=(state != 'matched')) }}{% endfor %}
+{% if more %}
+<div class="card muted" hx-get="/feed?state={{ state }}&watch={{ watch }}&tier={{ tier }}&q={{ q|urlencode }}&page_no={{ page_no + 1 }}"
+     hx-trigger="revealed" hx-target="this" hx-swap="outerHTML" hx-headers='{"HX-Target":"feed-grid"}'>Загружаю ещё…</div>
+{% endif %}

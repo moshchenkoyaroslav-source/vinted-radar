@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Слежу за вещами</h1>
+<p class="hint">Бот сообщит о снижении цены и о продаже/резерве. Проверка страниц — раз в {{ 3 }} ч, по 3 вещи за проход.</p>
+<div class="panel"><table>
+<tr><th></th><th>Вещь</th><th>Цена</th><th>Статус</th><th>Проверено</th><th></th></tr>
+{% for r in rows %}
+<tr id="tr-{{ r.item_id }}"><td>{% if r.photo %}<img src="{{ r.photo }}" style="width:48px;border-radius:6px">{% endif %}</td>
+<td><a href="/items/{{ r.item_id }}">{{ r.title or r.item_id }}</a><br><span class="muted">{{ r.brand or '' }} {{ r.size or '' }} · ♥ {{ r.favourites if r.favourites is not none else '?' }}</span></td>
+<td>{{ r.price|money }}</td>
+<td>{{ {'sold':'✅ продано','reserved':'⏳ резерв','deleted':'🗑 удалено'}.get(r.status, 'в продаже') }}</td>
+<td class="muted">{{ r.last_check|ago }} назад</td>
+<td><button class="sm" hx-post="/items/{{ r.item_id }}/untrack" hx-target="#tr-{{ r.item_id }}" hx-swap="outerHTML">✖</button></td></tr>
+{% else %}<tr><td colspan="6" class="muted">Пусто. Нажмите ⭐ на карточке находки или в Telegram.</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

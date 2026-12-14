@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Настройки</h1>
+{% if saved %}<div class="alert ok">Сохранено.</div>{% endif %}
+<div class="split">
+<div class="panel"><b>Telegram</b>
+  {% if not telegram %}<p class="err">Токен бота не задан. Впишите TELEGRAM_TOKEN в файл .env и перезапустите: <code>sudo systemctl restart vinted-radar</code></p>{% endif %}
+  <p>Привязать чат: отправьте боту <code>/start {{ pairing }}</code></p>
+  <table>{% for c in chats %}<tr><td>{{ c.title or c.chat_id }}</td><td class="muted">{{ c.paired_at|dt }}</td>
+  <td><form method="post" action="/settings/chat/{{ c.chat_id }}/delete" data-confirm="Отвязать чат?"><button class="sm">Отвязать</button></form></td></tr>
+  {% else %}<tr><td class="muted">Нет привязанных чатов.</td></tr>{% endfor %}</table>
+  {% if telegram and chats %}<form method="post" action="/settings/test-telegram"><button class="sm">🧪 Тестовое сообщение</button></form>{% endif %}
+</div>
+<div class="panel"><b>Доступ</b>
+  <form method="post" action="/settings/password" class="row" style="margin:6px 0">
+    <input type="password" name="password" placeholder="{{ 'новый пароль (пусто — убрать)' if has_password else 'задать пароль' }}" autocomplete="new-password" style="flex:1"><button>Сохранить</button></form>
+  <p class="hint">Без пароля интерфейс открыт всем в вашей домашней сети. Не пробрасывайте порт в интернет.</p>
+  <label>Токен API (для расширения Chrome)</label>
+  <div class="row"><input readonly value="{{ api_token }}" onclick="this.select()" style="flex:1;font-family:monospace">
+  <form method="post" action="/settings/token" data-confirm="Создать новый токен? Старый перестанет работать в расширении."><button class="sm">Новый</button></form></div>
+</div>
+</div>
+<form method="post" action="/settings/save" class="panel"><b>Параметры бота</b>
+<div class="grid form">
+{% for key, default in defaults.items() if key != 'paused' %}
+  {% set lab = labels.get(key, (key, '')) %}
+  <div>{% if default is sameas true or default is sameas false %}
+    <label class="chk"><input type="checkbox" name="{{ key }}" {{ 'checked' if values[key] }}> {{ lab[0] }}</label>
+  {% else %}
+    <label>{{ lab[0] }}</label><input name="{{ key }}" value="{{ values[key] }}">
+  {% endif %}{% if lab[1] %}<div class="hint">{{ lab[1] }}{% if values[key] != default %} · по умолчанию: {{ default }}{% endif %}</div>{% endif %}</div>
+{% endfor %}
+</div>
+<div class="row"><button class="primary">💾 Сохранить</button></div>
+</form>
+<div class="panel"><b>Резервные копии и перенос</b>
+  <div class="row" style="margin-top:6px">
+    <a class="btn" href="/settings/export">⬇️ Экспорт наблюдений (YAML)</a>
+    <a class="btn" href="/settings/backup">⬇️ Скачать базу целиком</a>
+  </div>
+  <form method="post" action="/settings/import" enctype="multipart/form-data" class="row" style="margin-top:10px">
+    <input type="file" name="file" accept=".yaml,.yml" required>
+    <label class="chk"><input type="checkbox" name="with_settings"> и настройки</label>
+    <button>⬆️ Импорт</button></form>
+  <p class="hint">База автоматически копируется раз в сутки в data/backups (хранятся 14 копий).</p>
+</div>
+{% endblock %}

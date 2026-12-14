@@ -1,0 +1,12 @@
+<div class="panel">
+{% if res.error %}<p class="err">⚠ {{ res.error }}</p>
+{% else %}
+<b>Сейчас на Vinted: {{ res.fetched }} объявлений ({{ res.source }}) — подошло бы {{ res.matched|length }}, отсеяно {{ res.rejected|length }}</b>
+<table>
+{% for m in res.matched[:20] %}<tr><td>✅ <a href="{{ m.item.url }}" target="_blank">{{ m.item.title }}</a></td><td>{{ m.item.total_price|money }}</td>
+<td class="muted">{{ m.item.brand }} · {{ m.item.size }}{% if m.score.deal_pct is not none %} · {% if m.score.deal_pct >= 0 %}на {{ m.score.deal_pct|round|int }}% ниже рынка{% else %}на {{ (-m.score.deal_pct)|round|int }}% выше рынка{% endif %}{% endif %}</td></tr>{% endfor %}
+{% for it, reason in res.rejected[:20] %}<tr><td class="muted">✖ <a href="{{ it.url }}" target="_blank">{{ it.title }}</a></td><td class="muted">{{ it.total_price|money }}</td><td class="err">{{ reason }}</td></tr>{% endfor %}
+</table>
+<p class="hint">Это проверка без сохранения. После сохранения первый проход «тихий» — бот пришлёт только то, что появится дальше.</p>
+{% endif %}
+</div>

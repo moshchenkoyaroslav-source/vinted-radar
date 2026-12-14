@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="split">
+  <div>
+    <h1>{{ it.title }}</h1>
+    <div class="panel">
+      <div class="row" style="font-size:20px"><b>{{ it.price|money }}</b>
+        {% if it.total_price %}<span class="muted">с защитой {{ it.total_price|money }}</span>{% endif %}
+        {% if it.status != 'active' %}<span class="pill err">{{ {'sold':'продано','reserved':'резерв','deleted':'удалено','hidden':'скрыто'}.get(it.status, it.status) }}</span>{% endif %}
+      </div>
+      <p class="muted">{{ [it.brand, it.size and ('р. ' ~ it.size), it.condition_id|cond(it.condition)]|select|join(' · ') }}<br>
+      ♥ {{ it.favourites if it.favourites is not none else '?' }} · 👁 {{ it.views if it.views is not none else '?' }} · впервые увидел {{ it.first_seen|dt }}{% if it.est_age_s %} (объявлению было ≈{{ (it.est_age_s/3600)|round(1) }} ч){% endif %}</p>
+      <div class="row" id="item-actions">
+        <a class="btn primary" href="{{ it.url }}" target="_blank" rel="noreferrer">🛒 Открыть на Vinted</a>
+        {% if tracked %}<button hx-post="/items/{{ it.id }}/untrack" hx-target="#item-actions" hx-swap="beforeend">✖ Не следить</button>
+        {% else %}<button hx-post="/items/{{ it.id }}/track" hx-target="#item-actions" hx-swap="beforeend">⭐ Следить</button>{% endif %}
+        <button hx-post="/items/{{ it.id }}/refresh" hx-target="#item-actions" hx-swap="beforeend">🔄 Обновить с Vinted</button>
+        <button hx-post="/items/{{ it.id }}/bought" hx-target="#item-actions" hx-swap="beforeend">🛍 Я купил</button>
+        <button class="danger" hx-post="/items/{{ it.id }}/block-seller" hx-target="#item-actions" hx-swap="beforeend" hx-confirm="Заблокировать продавца?">🚫 Продавец</button>
+      </div>
+    </div>
+    {% if price_chart %}<div class="panel"><b>История цены</b>{{ price_chart|safe }}</div>{% endif %}
+    {% if likes_chart %}<div class="panel"><b>Лайки</b>{{ likes_chart|safe }}</div>{% endif %}
+    <div class="panel"><b>В каких наблюдениях</b>
+      <table>{% for h, name in hits %}<tr><td>#{{ h.watch_id }} {{ name }}</td><td>{{ {'matched':'✅ подошло','rejected':'✖ отсеяно','seeded':'· было до запуска'}.get(h.state) }}</td>
+      <td class="muted">{{ h.reason or '' }}{% if h.deal_pct is not none %} · {% if h.deal_pct >= 0 %}на {{ h.deal_pct|round|int }}% ниже{% else %}на {{ (-h.deal_pct)|round|int }}% выше{% endif %} рынка ({{ h.median|money }}){% endif %}</td></tr>{% endfor %}</table>
+    </div>
+  </div>
+  <div>
+    {% if it.photo %}<img src="{{ it.photo }}" style="width:100%;border-radius:12px" alt="">{% endif %}
+    <div class="panel" style="margin-top:12px"><b>Продавец</b>
+      {% if seller %}<p>{{ seller.login }} {{ seller.country|flag }}<br>⭐ {{ seller.rating or '—' }} ({{ seller.reviews or 0 }} отзывов){% if seller.business %} · бизнес{% endif %}<br>
+      <span class="muted">проверен {{ seller.checked_at|ago }} назад</span></p>
+      {% else %}<p class="muted">{{ it.seller_login or 'нет данных' }}</p>{% endif %}
+    </div>
+    {% if similar %}<div class="panel"><b>Похожие ({{ it.brand }}{% if it.size %}, {{ it.size }}{% endif %})</b>
+      {% for s in similar %}<div class="meta"><a href="/items/{{ s.id }}">{{ s.title[:40] }}</a> — {{ s.total_price|money }}</div>{% endfor %}
+    </div>{% endif %}
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Находки</h1>
+<form class="filters" method="get" action="/feed">
+  <select name="state" onchange="this.form.submit()">
+    <option value="matched" {{ 'selected' if state == 'matched' }}>Подошли</option>
+    <option value="rejected" {{ 'selected' if state == 'rejected' }}>Отсеянные (почему)</option>
+    <option value="all" {{ 'selected' if state == 'all' }}>Все</option>
+  </select>
+  <select name="watch" onchange="this.form.submit()">
+    <option value="">Все наблюдения</option>
+    {% for wid, name in names.items() %}<option value="{{ wid }}" {{ 'selected' if watch == wid|string }}>#{{ wid }} {{ name }}</option>{% endfor %}
+  </select>
+  <select name="tier" onchange="this.form.submit()">
+    <option value="">Любые</option>
+    <option value="deals" {{ 'selected' if tier == 'deals' }}>💰 Только выгодные</option>
+    <option value="hot" {{ 'selected' if tier == 'hot' }}>🔥 Горячие</option>
+  </select>
+  <input name="q" value="{{ q }}" placeholder="поиск по названию/бренду" style="min-width:220px">
+  <button>Показать</button>
+</form>
+<div class="grid cards" id="feed-grid">{% include "_feed_grid.html" %}</div>
+{% if not rows %}<p class="muted">Ничего не найдено.</p>{% endif %}
+{% endblock %}

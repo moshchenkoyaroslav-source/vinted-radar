@@ -1,0 +1,27 @@
+{% macro card(r, show_reason=False) -%}
+<div class="card" id="card-{{ r.id }}">
+  <a class="img{{ '' if r.photo else ' nophoto' }}" href="/items/{{ r.id }}"{% if r.photo %} style="background-image:url('{{ r.photo }}')"{% endif %}>
+    {% if r.tier == 'steal' %}<span class="badge steal">🔥 −{{ r.deal_pct|round|int }}%</span>
+    {% elif r.tier == 'deal' %}<span class="badge deal">💰 −{{ r.deal_pct|round|int }}%</span>
+    {% elif 'hot' in r.flags %}<span class="badge steal">🔥 горячее</span>{% endif %}
+    {% if r.favourites is not none %}<span class="likes">♥ {{ r.favourites }}</span>{% endif %}
+  </a>
+  <div class="body">
+    <a class="title" href="{{ r.url }}" target="_blank" rel="noreferrer">{{ r.title }}</a>
+    <div class="price">{{ r.price|money }} {% if r.total_price and r.price and r.total_price != r.price %}<small>({{ r.total_price|money }})</small>{% endif %}</div>
+    <div class="meta">{{ [r.brand, r.size and ('р. ' ~ r.size), r.condition_id|cond(r.condition)]|select|join(' · ') }}</div>
+    <div class="meta">{% if r.median %}рынок ≈ {{ r.median|money }} · {% endif %}{{ r.found_at|ago }} назад{% if r.s_country %} · {{ r.s_country|flag }}{% endif %}{% if r.s_rating %} · ⭐{{ '%.1f'|format(r.s_rating) }}{% endif %}</div>
+    {% if r.watch_name %}<div class="meta">🔎 {{ r.watch_name }}</div>{% endif %}
+    {% if 'damaged' in r.flags %}<div class="meta">⚠️ возможен дефект</div>{% endif %}
+    {% if 'fake?' in r.flags %}<div class="meta">❓ проверьте оригинальность</div>{% endif %}
+    {% if show_reason and r.reason %}<div class="reason">✖ {{ r.reason }}</div>{% endif %}
+  </div>
+  <div class="actions" id="act-{{ r.id }}">
+    <a class="btn sm" href="{{ r.url }}" target="_blank" rel="noreferrer">🛒</a>
+    <button class="sm" hx-post="/items/{{ r.id }}/track" hx-target="#act-{{ r.id }}" hx-swap="beforeend" title="Следить за ценой и продажей">⭐</button>
+    <button class="sm" hx-post="/items/{{ r.id }}/hide" hx-target="#card-{{ r.id }}" hx-swap="outerHTML" title="Скрыть">🙈</button>
+    {% if r.seller_login or r.seller_id %}<button class="sm" hx-post="/items/{{ r.id }}/block-seller" hx-target="#act-{{ r.id }}" hx-swap="beforeend" hx-confirm="Заблокировать продавца?" title="Блок продавца">🚫</button>{% endif %}
+    <button class="sm" hx-post="/items/{{ r.id }}/bought" hx-target="#act-{{ r.id }}" hx-swap="beforeend" title="Я купил это — в «Мои сделки»">🛍</button>
+  </div>
+</div>
+{%- endmacro %}

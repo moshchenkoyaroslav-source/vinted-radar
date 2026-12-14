@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% from "_card.html" import card %}
+{% block content %}
+{% if not telegram %}<div class="alert bad">Telegram не настроен: впишите <code>TELEGRAM_TOKEN</code> в <code>.env</code> и перезапустите бота.</div>
+{% elif not chats %}<div class="alert warn">Бот ещё не привязан к чату. Напишите вашему боту в Telegram: <code>/start {{ pairing }}</code></div>{% endif %}
+{% if blocked %}<div class="alert bad">⛔ Vinted ограничил запросы: пауза ещё {{ client.blocked_until|until }}. Последняя ошибка: {{ client.last_error }}</div>{% endif %}
+
+<div class="grid stats">
+  <div class="stat"><b>{{ today.matched }}</b><span>подошло за сутки</span></div>
+  <div class="stat"><b>{{ today.sent }}</b><span>отправлено в Telegram</span></div>
+  <div class="stat"><b>{{ today.seen }}</b><span>новых объявлений проверено</span></div>
+  <div class="stat"><b>{{ week.matched }}</b><span>подошло за 7 дней</span></div>
+  <div class="stat"><b>{{ watches|selectattr('active')|list|length }}/{{ watches|length }}</b><span>активных наблюдений</span></div>
+  <div class="stat"><b>{{ client.requests_made }}</b><span>запросов к Vinted · {{ client.last_source or '—' }}</span></div>
+</div>
+
+<div class="panel" style="margin-top:16px">
+  <div class="row"><b>Находки по часам (48 ч)</b><span class="muted">последний успешный запрос: {% if client.last_ok_at %}{{ client.last_ok_at|ago }} назад{% else %}ещё не было{% endif %} · работаю {{ started|ago }}</span></div>
+  {{ chart|safe }}
+</div>
+
+<h2>Последние находки <a class="btn sm" href="/feed">все →</a></h2>
+<div class="grid cards">{% for r in recent %}{{ card(r) }}{% else %}<p class="muted">Пока ничего. Добавьте <a href="/watches/new">наблюдение</a>.</p>{% endfor %}</div>
+
+<div class="split" style="margin-top:20px">
+  <div class="panel">
+    <b>Наблюдения</b>
+    <table>{% for w in watches %}
+      {% set wd = w.data|jsonload %}
+      <tr><td>{{ '▶️' if w.active else '⏸' }} <a href="/feed?watch={{ w.id }}">#{{ w.id }} {{ names[w.id] }}</a></td>
+      <td class="muted">найдено {{ w.found }} · отпр. {{ w.sent }}</td>
+      <td>{% if w.last_error %}<span class="pill err" title="{{ w.last_error }}">ошибка</span>{% else %}<span class="muted">{{ w.last_run_at|ago }} назад</span>{% endif %}</td></tr>
+    {% else %}<tr><td><a href="/watches/new">+ создать первое наблюдение</a></td></tr>{% endfor %}</table>
+  </div>
+  <div class="panel">
+    <b>События</b>
+    {% for e in events %}<div class="meta">{{ e.ts|dt }} · {{ e.message }}</div>{% else %}<div class="muted">Тихо.</div>{% endfor %}
+    <p><a href="/logs">журнал →</a></p>
+  </div>
+</div>
+{% endblock %}

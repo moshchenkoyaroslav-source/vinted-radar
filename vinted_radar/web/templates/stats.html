@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="row" style="justify-content:space-between"><h1>Статистика</h1>
+<div class="row">{% for d in [1, 7, 30] %}<a class="btn sm {{ 'primary' if d == days }}" href="/stats?days={{ d }}">{{ d }} д</a>{% endfor %}</div></div>
+<div class="panel"><b>Наблюдения за {{ days }} д</b>
+<table><tr><th>Наблюдение</th><th>Новых</th><th>Подошло</th><th>Отсеяно</th><th>Медиана цены</th></tr>
+{% for w, c, med, n in per_watch %}<tr><td><a href="/watches/{{ w.id }}/edit">#{{ w.id }} {{ w.name }}</a></td><td>{{ c.n or 0 }}</td><td>{{ c.m or 0 }}</td><td>{{ c.rj or 0 }}</td>
+<td>{% if med %}{{ med|money }} <span class="muted">n={{ n }}</span>{% else %}<span class="muted">мало данных ({{ n }})</span>{% endif %}</td></tr>
+{% else %}<tr><td class="muted">Нет наблюдений.</td></tr>{% endfor %}</table>
+</div>
+<div class="split">
+<div class="panel"><b>Когда появляются новые объявления (час суток)</b>{{ hours_chart|safe }}
+<p class="hint">Помогает выбрать тихие часы и интервалы: в пиковые часы стоит опрашивать чаще.</p></div>
+<div class="panel"><b>Почему отсеяно</b><table>
+{% for r in reasons %}<tr><td>{{ r.reason or '—' }}</td><td>{{ r.n }}</td></tr>{% else %}<tr><td class="muted">—</td></tr>{% endfor %}
+</table></div>
+</div>
+<div class="panel"><b>Бренды в выдаче</b><table>
+<tr><th>Бренд</th><th>Объявлений</th><th>Подошло</th><th>Средняя цена</th></tr>
+{% for b in brands %}<tr><td>{{ b.brand }}</td><td>{{ b.n }}</td><td>{{ b.m or 0 }}</td><td>{{ b.avg|money }}</td></tr>{% else %}<tr><td class="muted">Данных пока нет.</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

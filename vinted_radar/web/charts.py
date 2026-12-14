@@ -6,24 +6,27 @@ from html import escape
 
 def bars(values: list[float], labels: list[str] | None = None, width: int = 640,
          height: int = 120, color: str = "var(--accent)") -> str:
+    """Столбики: SVG тянется по ширине, подписи — обычным HTML (не искажаются)."""
     if not values:
         return ""
     vmax = max(values) or 1
     n = len(values)
     bw = width / n
-    parts = [f'<svg class="chart" viewBox="0 0 {width} {height + 18}" preserveAspectRatio="none">']
+    parts = [f'<div class="barchart"><svg class="bars" viewBox="0 0 {width} {height}" '
+             f'preserveAspectRatio="none">']
     for i, v in enumerate(values):
-        h = (v / vmax) * height
-        x = i * bw
+        h = max((v / vmax) * height, 1.5 if v else 0)
         title = f"{labels[i]}: {v:g}" if labels else f"{v:g}"
-        parts.append(f'<rect x="{x + 1:.1f}" y="{height - h:.1f}" width="{max(bw - 2, 1):.1f}" '
-                     f'height="{h:.1f}" fill="{color}" rx="2"><title>{escape(title)}</title></rect>')
+        parts.append(f'<rect x="{i * bw + 1:.1f}" y="{height - h:.1f}" width="{max(bw - 2, 1):.1f}" '
+                     f'height="{h:.1f}" fill="{color}" rx="1"><title>{escape(title)}</title></rect>')
+    parts.append("</svg>")
     if labels:
         step = max(1, n // 8)
-        for i in range(0, n, step):
-            parts.append(f'<text x="{i * bw + bw / 2:.1f}" y="{height + 14}" font-size="10" '
-                         f'text-anchor="middle" fill="currentColor" opacity=".6">{escape(labels[i])}</text>')
-    parts.append("</svg>")
+        parts.append('<div class="bars-x">')
+        for i in range(n):
+            parts.append(f"<span>{escape(labels[i]) if i % step == 0 else ''}</span>")
+        parts.append("</div>")
+    parts.append(f'<div class="bars-max">max {vmax:g}</div></div>')
     return "".join(parts)
 
 

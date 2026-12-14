@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Журнал</h1>
+{% if failed %}
+<div class="panel"><b class="err">Не доставлено в Telegram</b><table>
+{% for r in failed %}<tr><td class="muted">{{ r.created_at|dt }}</td><td>{{ r.kind }}</td><td>{% if r.item_id %}<a href="/items/{{ r.item_id }}">{{ r.item_id }}</a>{% endif %}</td><td class="err">{{ r.error }}</td></tr>{% endfor %}
+</table></div>
+{% endif %}
+<div class="panel"><table>
+{% for e in events %}<tr class="lvl-{{ e.level }}"><td class="muted" style="white-space:nowrap">{{ e.ts|dt }}</td><td>{{ {'error':'⛔','warning':'⚠️','info':'ℹ️'}.get(e.level, e.level) }}</td><td class="muted">{{ e.source }}</td><td>{{ e.message }}</td></tr>
+{% else %}<tr><td class="muted">Пусто.</td></tr>{% endfor %}
+</table></div>
+{% endblock %}
