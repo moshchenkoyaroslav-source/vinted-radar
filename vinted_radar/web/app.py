@@ -10,7 +10,8 @@ from datetime import datetime
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import (HTMLResponse, JSONResponse, PlainTextResponse,
+                               RedirectResponse, Response)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
@@ -25,7 +26,7 @@ from ..vinted.url_parser import UrlError, parse_vinted_url
 from .auth import hash_password, verify_password
 from .charts import bars, step_line
 
-HERE = os.path.dirname(__file__)
+HERE = os.path.dirname(os.path.abspath(__file__))
 OPEN_PATHS = ("/static", "/login", "/api/health", "/favicon.ico")
 
 SETTING_LABELS = {
@@ -559,6 +560,26 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
         return Response(data, media_type="application/octet-stream", headers={
             "Content-Disposition": f'attachment; filename="{os.path.basename(path)}"'})
 
+    @app.get("/extension.zip")
+    async def extension_zip(request: Request):
+        """Расширение Chrome, уже настроенное на этот радар (адрес + токен)."""
+        import zipfile
+        src = os.path.join(os.path.dirname(os.path.dirname(HERE)), "extension")
+        if not os.path.isdir(src):
+            return PlainTextResponse("Папка extension/ не найдена рядом с программой", status_code=404)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for root, _dirs, files in os.walk(src):
+                for name in files:
+                    if name.endswith(".zip") or name == "defaults.json":
+                        continue
+                    full = os.path.join(root, name)
+                    z.write(full, os.path.join("vinted-radar-extension", os.path.relpath(full, src)))
+            z.writestr("vinted-radar-extension/defaults.json", json.dumps({
+                "botUrl": str(request.base_url).rstrip("/"), "token": db.secret("api_token", 24)}))
+        return Response(buf.getvalue(), media_type="application/zip", headers={
+            "Content-Disposition": 'attachment; filename="vinted-radar-extension.zip"'})
+
     # ================================================================ REST API
     @app.get("/api/health")
     async def api_health():
@@ -712,6 +733,17 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
         b = await request.json()
         db.hide(int(b["id"]))
         return {"ok": True}
+
+    @app.post("/api/pause")
+    async def api_pause(request: Request):
+        try:
+            b = await request.json()
+        except ValueError:
+            b = {}
+        val = b.get("paused") if isinstance(b, dict) else None
+        settings.set("paused", (not settings["paused"]) if val is None else bool(val))
+        ctx.poller.wake.set()
+        return {"ok": True, "paused": settings["paused"]}
 
     @app.get("/api/feed")
     async def api_feed(limit: int = 20, tier: str = ""):

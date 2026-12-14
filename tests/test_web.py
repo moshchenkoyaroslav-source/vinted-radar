@@ -250,3 +250,22 @@ def test_cors_for_extension(web):
     r = web.options("/api/health", headers={"Origin": "chrome-extension://abcdef",
                                             "Access-Control-Request-Method": "GET"})
     assert r.headers.get("access-control-allow-origin") == "chrome-extension://abcdef"
+
+
+def test_pause_api(ctx, web):
+    assert web.post("/api/pause").json()["paused"] is True
+    assert web.post("/api/pause", json={"paused": False}).json()["paused"] is False
+    assert ctx.settings["paused"] is False
+
+
+def test_extension_zip_is_preconfigured(ctx, web):
+    import io
+    import json
+    import zipfile
+    r = web.get("/extension.zip")
+    assert r.status_code == 200
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    names = z.namelist()
+    assert "vinted-radar-extension/manifest.json" in names
+    d = json.loads(z.read("vinted-radar-extension/defaults.json"))
+    assert d["botUrl"] == "http://testserver" and d["token"] == ctx.db.secret("api_token", 24)

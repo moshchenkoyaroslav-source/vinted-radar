@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Vinted Radar — настройки</title><link rel="stylesheet" href="ui.css">
+<style>body{max-width:620px;margin:24px auto}</style></head>
+<body><div class="wrap">
+<h1 style="font-size:20px;margin-bottom:12px"><img src="icons/icon48.png" alt="" style="width:28px;height:28px">Vinted Radar — настройки</h1>
+<div class="card">
+  <b>Подключение к радару</b>
+  <label for="botUrl">Адрес радара (как открываете веб-интерфейс)</label>
+  <input type="url" id="botUrl" placeholder="http://192.168.1.50:8000">
+  <label for="token">Токен API — в веб-интерфейсе: Настройки → Доступ</label>
+  <input type="password" id="token" autocomplete="off">
+  <div class="row" style="margin-top:10px"><button class="p" id="save">Сохранить и проверить</button><span id="msg" class="muted"></span></div>
+  <p class="muted">Расширение обращается только к вашему радару. Токен хранится в этом браузере и никуда больше не отправляется.
+  Chrome спросит разрешение на доступ к адресу радара — это нужно, чтобы страницы vinted.de (https) могли получать оценки
+  от радара в домашней сети (http).</p>
+</div>
+<div class="card">
+  <b>На сайте Vinted</b>
+  <label class="chk"><input type="checkbox" id="annotate"> Бейджи на карточках: 🔥/💰 к медиане, 📡 уже видел, ⭐ слежу, 🚫 продавец в блок-листе</label>
+  <label class="chk"><input type="checkbox" id="itemPanel"> Панель на странице вещи (оценка, следить, скрыть, блок продавца)</label>
+  <label class="chk"><input type="checkbox" id="addButton"> Кнопка «📡 В радар» на страницах поиска</label>
+  <label class="chk"><input type="checkbox" id="badge"> Счётчик новых находок на значке расширения</label>
+</div>
+<p class="muted">Расширение ничего не делает от вашего имени на Vinted: не покупает, не пишет продавцам и не отправляет запросы к Vinted само —
+только читает уже открытую страницу.</p>
+</div>
+<script src="shared.js"></script>
+<script src="options.js"></script>
+</body></html>

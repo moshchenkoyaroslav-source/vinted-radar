@@ -44,12 +44,11 @@ sed -e "s#__USER__#$USER_NAME#g" -e "s#__DIR__#$DIR#g" deploy/vinted-radar.servi
 sudo systemctl daemon-reload
 sudo systemctl enable vinted-radar >/dev/null
 
-if grep -q '^TELEGRAM_TOKEN=.\+' .env; then
-  sudo systemctl restart vinted-radar
-  echo "==> Запущено. Логи: journalctl -u vinted-radar -f"
-else
-  echo "==> Сервис установлен, но не запущен: впишите TELEGRAM_TOKEN в .env и выполните"
-  echo "    sudo systemctl start vinted-radar"
+sudo systemctl restart vinted-radar
+echo "==> Запущено. Логи: journalctl -u vinted-radar -f"
+if ! grep -q '^TELEGRAM_TOKEN=.\+' .env; then
+  echo "!! TELEGRAM_TOKEN не задан: веб-интерфейс работает, но уведомлений не будет."
+  echo "   Впишите токен (nano $DIR/.env) и выполните: sudo systemctl restart vinted-radar"
 fi
 .venv/bin/python -m vinted_radar info
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"

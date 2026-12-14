@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Vinted Radar",
+  "version": "0.2.0",
+  "description": "Компаньон домашнего бота vinted-radar: выгодность объявлений, наблюдения в один клик, слежка за вещами.",
+  "permissions": ["storage", "alarms"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [{
+    "matches": ["https://www.vinted.de/*","https://www.vinted.fr/*","https://www.vinted.it/*","https://www.vinted.es/*","https://www.vinted.nl/*","https://www.vinted.be/*","https://www.vinted.at/*","https://www.vinted.pl/*","https://www.vinted.cz/*","https://www.vinted.lt/*","https://www.vinted.lu/*","https://www.vinted.pt/*","https://www.vinted.sk/*","https://www.vinted.hu/*","https://www.vinted.ro/*","https://www.vinted.se/*","https://www.vinted.fi/*","https://www.vinted.dk/*","https://www.vinted.gr/*","https://www.vinted.hr/*","https://www.vinted.co.uk/*","https://www.vinted.com/*","https://www.vinted.ie/*"],
+    "js": ["shared.js", "content.js"],
+    "run_at": "document_idle"
+  }],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Vinted Radar",
+    "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png" }
+  },
+  "options_page": "options.html",
+  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" }
+}
