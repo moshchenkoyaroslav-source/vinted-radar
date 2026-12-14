@@ -1,0 +1,404 @@
+"""SQLite: схема, миграции и запросы. Один процесс, один поток событий."""
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import sqlite3
+from typing import Any, Iterable
+
+from ..engine.watch import Watch
+from ..util import now
+from ..vinted.models import Item
+
+MIGRATIONS: list[str] = [
+    # 1 — начальная схема
+    """
+    CREATE TABLE watches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        data TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        seeded INTEGER NOT NULL DEFAULT 0,
+        position INTEGER NOT NULL DEFAULT 0,
+        created_at REAL, updated_at REAL,
+        next_run_at REAL NOT NULL DEFAULT 0,
+        last_run_at REAL, last_ok_at REAL, last_error TEXT,
+        runs INTEGER NOT NULL DEFAULT 0,
+        found INTEGER NOT NULL DEFAULT 0,
+        sent INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE items (
+        id INTEGER PRIMARY KEY,
+        title TEXT, url TEXT, brand TEXT, size TEXT, condition TEXT, condition_id INTEGER,
+        price REAL, total_price REAL, currency TEXT, photo TEXT,
+        favourites INTEGER, views INTEGER,
+        seller_id INTEGER, seller_login TEXT, promoted INTEGER, source TEXT,
+        first_seen REAL, last_seen REAL, est_age_s REAL,
+        status TEXT NOT NULL DEFAULT 'active', status_at REAL
+    );
+    CREATE INDEX items_first_seen ON items(first_seen);
+    CREATE INDEX items_seller ON items(seller_id);
+    CREATE INDEX items_brand ON items(brand);
+    CREATE TABLE watch_items (
+        watch_id INTEGER NOT NULL, item_id INTEGER NOT NULL,
+        state TEXT NOT NULL, reason TEXT, flags TEXT,
+        deal_pct REAL, tier TEXT, median REAL,
+        created_at REAL NOT NULL,
+        PRIMARY KEY (watch_id, item_id)
+    );
+    CREATE INDEX wi_watch_time ON watch_items(watch_id, created_at);
+    CREATE INDEX wi_state_time ON watch_items(state, created_at);
+    CREATE TABLE price_points (item_id INTEGER NOT NULL, ts REAL NOT NULL,
+                               price REAL, total_price REAL);
+    CREATE INDEX pp_item ON price_points(item_id, ts);
+    CREATE TABLE like_points (item_id INTEGER NOT NULL, ts REAL NOT NULL,
+                              favourites INTEGER, views INTEGER);
+    CREATE INDEX lp_item ON like_points(item_id, ts);
+    CREATE TABLE sellers (
+        id INTEGER PRIMARY KEY, login TEXT, country TEXT, rating REAL, reviews INTEGER,
+        business INTEGER, items INTEGER, checked_at REAL
+    );
+    CREATE TABLE blocklist (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, value TEXT NOT NULL,
+        note TEXT, created_at REAL, UNIQUE(kind, value)
+    );
+    CREATE TABLE hidden (item_id INTEGER PRIMARY KEY, created_at REAL);
+    CREATE TABLE tracked (
+        item_id INTEGER PRIMARY KEY, note TEXT, target_price REAL, created_at REAL,
+        last_check REAL, last_price REAL, last_status TEXT
+    );
+    CREATE TABLE deals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER, title TEXT, brand TEXT,
+        bought_price REAL, bought_at REAL, sold_price REAL, sold_at REAL,
+        costs REAL, note TEXT
+    );
+    CREATE TABLE outbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id INTEGER NOT NULL, kind TEXT NOT NULL,
+        item_id INTEGER, watch_id INTEGER, payload TEXT,
+        silent INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0, error TEXT,
+        created_at REAL, send_after REAL NOT NULL DEFAULT 0, sent_at REAL, message_id INTEGER
+    );
+    CREATE UNIQUE INDEX outbox_unique ON outbox(chat_id, kind, item_id, watch_id)
+        WHERE item_id IS NOT NULL;
+    CREATE INDEX outbox_pending ON outbox(status, send_after);
+    CREATE TABLE chats (chat_id INTEGER PRIMARY KEY, title TEXT, paired_at REAL,
+                        muted INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, level TEXT,
+                         source TEXT, message TEXT);
+    CREATE INDEX events_ts ON events(ts);
+    """,
+]
+
+
+class Database:
+    def __init__(self, path: str):
+        self.path = path
+        if path != ":memory:":
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        self.conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA synchronous=NORMAL")
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        self.migrate()
+
+    # ------------------------------------------------------------ базовое
+    def migrate(self) -> None:
+        self.conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+        row = self.conn.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
+        version = int(row[0]) if row else 0
+        for i, sql in enumerate(MIGRATIONS[version:], start=version + 1):
+            with self.tx():
+                for stmt in _split(sql):
+                    self.conn.execute(stmt)
+                self.conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema', ?)",
+                                  (str(i),))
+
+    def tx(self):
+        db = self
+
+        class _Tx:
+            def __enter__(self):
+                db.conn.execute("BEGIN")
+
+            def __exit__(self, et, ev, tb):
+                db.conn.execute("ROLLBACK" if et else "COMMIT")
+                return False
+        return _Tx()
+
+    def q(self, sql: str, args: Iterable = ()) -> list[sqlite3.Row]:
+        return self.conn.execute(sql, tuple(args)).fetchall()
+
+    def q1(self, sql: str, args: Iterable = ()) -> sqlite3.Row | None:
+        return self.conn.execute(sql, tuple(args)).fetchone()
+
+    def x(self, sql: str, args: Iterable = ()) -> sqlite3.Cursor:
+        return self.conn.execute(sql, tuple(args))
+
+    def close(self) -> None:
+        self.conn.close()
+
+    # ------------------------------------------------------------ настройки
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        row = self.q1("SELECT value FROM settings WHERE key=?", (key,))
+        if row is None:
+            return default
+        try:
+            return json.loads(row[0])
+        except ValueError:
+            return row[0]
+
+    def set_setting(self, key: str, value: Any) -> None:
+        self.x("INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)",
+               (key, json.dumps(value, ensure_ascii=False)))
+
+    def secret(self, key: str, nbytes: int = 16) -> str:
+        val = self.get_setting(key)
+        if not val:
+            val = secrets.token_urlsafe(nbytes)
+            self.set_setting(key, val)
+        return val
+
+    def log_event(self, level: str, source: str, message: str) -> None:
+        self.x("INSERT INTO events(ts, level, source, message) VALUES(?,?,?,?)",
+               (now(), level, source, message[:2000]))
+
+    # ------------------------------------------------------------ наблюдения
+    def _watch(self, row) -> Watch:
+        w = Watch.from_json(row["data"], row["id"])
+        w.active = bool(row["active"])
+        return w
+
+    def watches(self, active_only: bool = False) -> list[Watch]:
+        sql = "SELECT * FROM watches" + (" WHERE active=1" if active_only else "")
+        return [self._watch(r) for r in self.q(sql + " ORDER BY position, id")]
+
+    def watch(self, wid: int) -> Watch | None:
+        row = self.q1("SELECT * FROM watches WHERE id=?", (wid,))
+        return self._watch(row) if row else None
+
+    def watch_row(self, wid: int) -> sqlite3.Row | None:
+        return self.q1("SELECT * FROM watches WHERE id=?", (wid,))
+
+    def watch_rows(self) -> list[sqlite3.Row]:
+        return self.q("SELECT * FROM watches ORDER BY position, id")
+
+    def save_watch(self, w: Watch) -> Watch:
+        w.normalize()
+        t = now()
+        if w.id:
+            old = self.watch(w.id)
+            self.x("UPDATE watches SET data=?, active=?, updated_at=? WHERE id=?",
+                   (w.to_json(), int(w.active), t, w.id))
+            if old and _search_key(old) != _search_key(w):
+                # условия поиска изменились — снова «тихий» первый проход
+                self.x("UPDATE watches SET seeded=0, next_run_at=0 WHERE id=?", (w.id,))
+        else:
+            pos = (self.q1("SELECT COALESCE(MAX(position), 0) + 1 FROM watches") or [1])[0]
+            cur = self.x("INSERT INTO watches(data, active, position, created_at, updated_at)"
+                         " VALUES(?,?,?,?,?)", (w.to_json(), int(w.active), pos, t, t))
+            w.id = cur.lastrowid
+        return w
+
+    def set_watch_active(self, wid: int, active: bool) -> None:
+        w = self.watch(wid)
+        if w:
+            w.active = active
+            self.x("UPDATE watches SET data=?, active=?, next_run_at=0 WHERE id=?",
+                   (w.to_json(), int(active), wid))
+
+    def delete_watch(self, wid: int) -> None:
+        with self.tx():
+            self.x("DELETE FROM watch_items WHERE watch_id=?", (wid,))
+            self.x("DELETE FROM outbox WHERE watch_id=? AND status='pending'", (wid,))
+            self.x("DELETE FROM watches WHERE id=?", (wid,))
+
+    def watch_run_done(self, wid: int, ok: bool, error: str | None, next_run_at: float,
+                       found: int = 0, seeded: bool | None = None) -> None:
+        t = now()
+        self.x("UPDATE watches SET last_run_at=?, last_ok_at=CASE WHEN ? THEN ? ELSE last_ok_at END,"
+               " last_error=?, next_run_at=?, runs=runs+1, found=found+?"
+               + (", seeded=1" if seeded else "") + " WHERE id=?",
+               (t, int(ok), t, error, next_run_at, found, wid))
+
+    # ------------------------------------------------------------ объявления
+    def known_item_ids(self, wid: int, ids: list[int]) -> set[int]:
+        if not ids:
+            return set()
+        marks = ",".join("?" * len(ids))
+        rows = self.q(f"SELECT item_id FROM watch_items WHERE watch_id=? AND item_id IN ({marks})",
+                      [wid, *ids])
+        return {r[0] for r in rows}
+
+    def upsert_item(self, it: Item, age_s: float | None = None) -> None:
+        t = now()
+        old = self.q1("SELECT price, total_price, favourites, views FROM items WHERE id=?", (it.id,))
+        if old is None:
+            self.x("""INSERT INTO items(id, title, url, brand, size, condition, condition_id,
+                      price, total_price, currency, photo, favourites, views, seller_id,
+                      seller_login, promoted, source, first_seen, last_seen, est_age_s)
+                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   (it.id, it.title, it.url, it.brand, it.size, it.condition, it.condition_id,
+                    it.price, it.total_price, it.currency, it.photo, it.favourites, it.views,
+                    it.seller_id, it.seller_login, _b(it.promoted), it.source, t, t, age_s))
+            if it.price is not None:
+                self.x("INSERT INTO price_points(item_id, ts, price, total_price) VALUES(?,?,?,?)",
+                       (it.id, t, it.price, it.total_price))
+            if it.favourites is not None:
+                self.x("INSERT INTO like_points(item_id, ts, favourites, views) VALUES(?,?,?,?)",
+                       (it.id, t, it.favourites, it.views))
+            return
+        self.x("""UPDATE items SET title=COALESCE(?, title), url=COALESCE(?, url),
+                  brand=COALESCE(?, brand), size=COALESCE(?, size),
+                  condition=COALESCE(?, condition), condition_id=COALESCE(?, condition_id),
+                  price=COALESCE(?, price), total_price=COALESCE(?, total_price),
+                  photo=COALESCE(?, photo), favourites=COALESCE(?, favourites),
+                  views=COALESCE(?, views), seller_id=COALESCE(?, seller_id),
+                  seller_login=COALESCE(?, seller_login), last_seen=? WHERE id=?""",
+               (it.title or None, it.url or None, it.brand, it.size, it.condition,
+                it.condition_id, it.price, it.total_price, it.photo, it.favourites, it.views,
+                it.seller_id, it.seller_login, t, it.id))
+        if it.price is not None and old["price"] is not None and abs(it.price - old["price"]) > 0.001:
+            self.x("INSERT INTO price_points(item_id, ts, price, total_price) VALUES(?,?,?,?)",
+                   (it.id, t, it.price, it.total_price))
+        if it.favourites is not None and it.favourites != old["favourites"]:
+            self.x("INSERT INTO like_points(item_id, ts, favourites, views) VALUES(?,?,?,?)",
+                   (it.id, t, it.favourites, it.views))
+
+    def add_watch_item(self, wid: int, iid: int, state: str, reason: str | None = None,
+                       flags: list[str] | None = None, deal_pct: float | None = None,
+                       tier: str | None = None, median: float | None = None) -> None:
+        self.x("""INSERT OR REPLACE INTO watch_items(watch_id, item_id, state, reason, flags,
+                  deal_pct, tier, median, created_at) VALUES(?,?,?,?,?,?,?,?,?)""",
+               (wid, iid, state, reason, json.dumps(flags or []), deal_pct, tier, median, now()))
+
+    def item(self, iid: int) -> sqlite3.Row | None:
+        return self.q1("SELECT * FROM items WHERE id=?", (iid,))
+
+    def item_obj(self, iid: int) -> Item | None:
+        r = self.item(iid)
+        if not r:
+            return None
+        it = Item(id=r["id"], title=r["title"] or "", url=r["url"] or "", brand=r["brand"],
+                  size=r["size"], condition=r["condition"], condition_id=r["condition_id"],
+                  price=r["price"], total_price=r["total_price"], currency=r["currency"] or "EUR",
+                  photo=r["photo"], favourites=r["favourites"], views=r["views"],
+                  seller_id=r["seller_id"], seller_login=r["seller_login"],
+                  promoted=None if r["promoted"] is None else bool(r["promoted"]),
+                  source=r["source"] or "")
+        s = self.seller(it.seller_id) if it.seller_id else None
+        if s:
+            apply_seller(it, s)
+        return it
+
+    def set_item_status(self, iid: int, status: str) -> None:
+        self.x("UPDATE items SET status=?, status_at=? WHERE id=?", (status, now(), iid))
+
+    # ------------------------------------------------------------ продавцы
+    def seller(self, sid: int) -> sqlite3.Row | None:
+        return self.q1("SELECT * FROM sellers WHERE id=?", (sid,))
+
+    def save_seller(self, d: dict) -> None:
+        rep = d.get("feedback_reputation")
+        rating = round(float(rep) * 5, 2) if isinstance(rep, (int, float)) and rep <= 1 else rep
+        self.x("""INSERT OR REPLACE INTO sellers(id, login, country, rating, reviews, business,
+                  items, checked_at) VALUES(?,?,?,?,?,?,?,?)""",
+               (int(d["id"]), d.get("login"), d.get("country_iso_code") or d.get("country"),
+                rating, d.get("feedback_count"), _b(d.get("business")),
+                d.get("item_count"), now()))
+
+    # ------------------------------------------------------------ блок-лист
+    def blocklist(self):
+        from ..engine.filters import Blocklist
+        from ..util import norm_text
+        b = Blocklist()
+        for r in self.q("SELECT kind, value FROM blocklist"):
+            if r["kind"] == "seller":
+                b.sellers.add(r["value"].lower())
+            elif r["kind"] == "word":
+                b.words.append(r["value"])
+            elif r["kind"] == "brand":
+                b.brands.add(norm_text(r["value"]))
+        return b
+
+    def block(self, kind: str, value: str, note: str = "") -> bool:
+        value = value.strip()
+        if kind == "seller":
+            value = value.lower()
+        cur = self.x("INSERT OR IGNORE INTO blocklist(kind, value, note, created_at)"
+                     " VALUES(?,?,?,?)", (kind, value, note, now()))
+        return cur.rowcount > 0
+
+    def unblock(self, bid: int) -> None:
+        self.x("DELETE FROM blocklist WHERE id=?", (bid,))
+
+    def hidden_ids(self) -> set[int]:
+        return {r[0] for r in self.q("SELECT item_id FROM hidden")}
+
+    def hide(self, iid: int) -> None:
+        self.x("INSERT OR IGNORE INTO hidden(item_id, created_at) VALUES(?,?)", (iid, now()))
+
+    # ------------------------------------------------------------ чаты
+    def chats(self) -> list[int]:
+        return [r[0] for r in self.q("SELECT chat_id FROM chats WHERE muted=0")]
+
+    def pair_chat(self, chat_id: int, title: str = "") -> None:
+        self.x("INSERT OR REPLACE INTO chats(chat_id, title, paired_at, muted) VALUES(?,?,?,0)",
+               (chat_id, title, now()))
+
+    def is_paired(self, chat_id: int) -> bool:
+        return self.q1("SELECT 1 FROM chats WHERE chat_id=?", (chat_id,)) is not None
+
+    # ------------------------------------------------------------ обслуживание
+    def backup(self, folder: str, keep: int = 14) -> str:
+        import time
+        os.makedirs(folder, exist_ok=True)
+        dst_path = os.path.join(folder, time.strftime("radar-%Y%m%d-%H%M%S.db"))
+        dst = sqlite3.connect(dst_path)
+        self.conn.backup(dst)
+        dst.close()
+        files = sorted(f for f in os.listdir(folder) if f.startswith("radar-") and f.endswith(".db"))
+        for old in files[:-keep]:
+            os.remove(os.path.join(folder, old))
+        return dst_path
+
+    def cleanup(self, keep_days: int = 60) -> None:
+        cutoff = now() - keep_days * 86400
+        with self.tx():
+            self.x("DELETE FROM watch_items WHERE created_at < ? AND state IN ('seeded','rejected')",
+                   (cutoff,))
+            self.x("DELETE FROM outbox WHERE status IN ('sent','dropped','failed') AND created_at < ?",
+                   (cutoff,))
+            self.x("DELETE FROM events WHERE ts < ?", (cutoff,))
+            self.x("""DELETE FROM items WHERE last_seen < ? AND id NOT IN (SELECT item_id FROM tracked)
+                      AND id NOT IN (SELECT item_id FROM watch_items)""", (cutoff,))
+            self.x("DELETE FROM price_points WHERE item_id NOT IN (SELECT id FROM items)")
+            self.x("DELETE FROM like_points WHERE item_id NOT IN (SELECT id FROM items)")
+
+
+def apply_seller(it: Item, s) -> None:
+    it.seller_rating = s["rating"] if it.seller_rating is None else it.seller_rating
+    it.seller_reviews = s["reviews"] if it.seller_reviews is None else it.seller_reviews
+    if it.seller_business is None and s["business"] is not None:
+        it.seller_business = bool(s["business"])
+    if s["country"]:
+        it.extra["seller_country"] = s["country"]
+    it.seller_login = it.seller_login or s["login"]
+
+
+def _search_key(w: Watch) -> tuple:
+    return (w.query, tuple(w.brand_ids), tuple(w.catalog_ids), tuple(w.size_ids),
+            tuple(w.status_ids), tuple(w.color_ids), tuple(w.material_ids),
+            w.price_from, w.price_to)
+
+
+def _b(v):
+    return None if v is None else int(bool(v))
+
+
+def _split(sql: str) -> list[str]:
+    return [s.strip() for s in sql.split(";") if s.strip()]

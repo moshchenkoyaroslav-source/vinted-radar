@@ -1,0 +1,33 @@
+{
+  "items": [
+    {
+      "id": 7001,
+      "title": "Carhartt Detroit Jacket",
+      "url": "https://www.vinted.de/items/7001-carhartt-detroit-jacket",
+      "price": {"amount": "45.0", "currency_code": "EUR"},
+      "total_item_price": {"amount": "48.95", "currency_code": "EUR"},
+      "brand_title": "Carhartt",
+      "size_title": "L",
+      "status": "Sehr gut",
+      "favourite_count": 3,
+      "view_count": 41,
+      "promoted": false,
+      "photo": {"full_size_url": "https://images1.vinted.net/t/a/f800/x.jpeg",
+                "high_resolution": {"timestamp": 1765700000}},
+      "user": {"id": 555, "login": "anna_k", "feedback_reputation": 0.98,
+               "feedback_count": 128, "business": false}
+    },
+    {
+      "id": 7002,
+      "title": "Carhartt WIP Hoodie",
+      "path": "/items/7002-carhartt-wip-hoodie",
+      "price": "25.00",
+      "service_fee": {"amount": "1.95"},
+      "item_box": {"first_line": "Carhartt WIP", "second_line": "M · Gut"},
+      "favourite_count": 0,
+      "user": {"id": 556, "login": "max"}
+    },
+    {"title": "broken item without id"}
+  ],
+  "pagination": {"current_page": 1, "per_page": 96}
+}

@@ -1,0 +1,52 @@
+"""Страница отдельного объявления (HTML): лайки, просмотры, статус, цена."""
+from __future__ import annotations
+
+import re
+
+from ..util import parse_money
+from .catalog_html import decode_flight
+
+
+def parse_item_page(page: str) -> dict:
+    flight = decode_flight(page) if "__next_f" in page else ""
+    text = flight + "\n" + page.replace('\\"', '"')
+    out: dict = {}
+
+    def num(*keys):
+        for k in keys:
+            m = re.search(r'"%s"\s*:\s*(\d+)' % k, text)
+            if m:
+                return int(m.group(1))
+        return None
+
+    def flag(*keys):
+        for k in keys:
+            m = re.search(r'"%s"\s*:\s*(true|false)' % k, text)
+            if m:
+                return m.group(1) == "true"
+        return None
+
+    out["favourites"] = num("favourite_count", "favouriteCount")
+    out["views"] = num("view_count", "viewCount")
+    closed = flag("is_closed", "isClosed")
+    reserved = flag("is_reserved", "isReserved")
+    sold = flag("is_sold", "isSold")
+    hidden = flag("is_hidden", "isHidden")
+    if sold or (closed and not reserved):
+        out["status"] = "sold"
+    elif reserved:
+        out["status"] = "reserved"
+    elif hidden:
+        out["status"] = "hidden"
+    elif closed is False or reserved is False:
+        out["status"] = "active"
+    m = re.search(r'"price"\s*:\s*\{[^{}]*"amount"\s*:\s*"?([\d.,]+)', text)
+    if m:
+        out["price"] = parse_money(m.group(1))
+    m = re.search(r'/member/(\d+)', page)
+    if m:
+        out["seller_id"] = int(m.group(1))
+    m = re.search(r'"description"\s*:\s*"((?:[^"\\]|\\.){0,2000})"', text)
+    if m:
+        out["description"] = m.group(1).replace("\\n", "\n")[:2000]
+    return out

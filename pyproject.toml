@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vinted-radar"
+version = "0.2.0"
+description = "Личный бот для Vinted: находки в Telegram, веб-интерфейс, расширение Chrome"
+requires-python = ">=3.11"
+dynamic = ["dependencies"]
+
+[project.scripts]
+vinted-radar = "vinted_radar.__main__:main"
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.setuptools.packages.find]
+include = ["vinted_radar*"]
+
+[tool.setuptools.package-data]
+vinted_radar = ["web/templates/*.html", "web/static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

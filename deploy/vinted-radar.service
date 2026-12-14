@@ -1,0 +1,18 @@
+[Unit]
+Description=vinted-radar (Vinted -> Telegram)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__DIR__
+ExecStart=__DIR__/.venv/bin/python -m vinted_radar run
+Restart=always
+RestartSec=20
+Environment=PYTHONUNBUFFERED=1
+MemoryMax=400M
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

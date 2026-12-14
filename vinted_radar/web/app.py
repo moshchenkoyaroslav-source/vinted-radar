@@ -1,0 +1,721 @@
+"""Веб-интерфейс (FastAPI + Jinja2 + htmx) и REST API для расширения Chrome."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import time
+from datetime import datetime
+
+from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.middleware.sessions import SessionMiddleware
+
+from ..config import DEFAULTS
+from ..engine.watch import DELIVER_MODES, Watch
+from ..notify.formatter import country_flag
+from ..util import fmt_money, human_age, now
+from ..vinted.errors import VintedError
+from ..vinted.models import CONDITIONS
+from ..vinted.url_parser import UrlError, parse_vinted_url
+from .auth import hash_password, verify_password
+from .charts import bars, step_line
+
+HERE = os.path.dirname(__file__)
+OPEN_PATHS = ("/static", "/login", "/api/health", "/favicon.ico")
+
+SETTING_LABELS = {
+    "domain": ("Домен Vinted", "vinted.de; после смены перезапустите бота"),
+    "source": ("Источник данных", "auto — JSON API, при сбое HTML; api; html"),
+    "paused": ("Опрос на паузе", ""),
+    "default_interval_min": ("Интервал по умолчанию, мин", "для новых наблюдений, ≥ 2"),
+    "jitter": ("Разброс интервала", "0.3 = ±30 %"),
+    "min_gap_s": ("Пауза между запросами, с", "общий лимит к Vinted"),
+    "max_pages": ("Страниц при догрузке", "если пропущено много новых"),
+    "session_rotate_min": ("Новая сессия каждые, мин", ""),
+    "first_run": ("Первый проход", "silent — тихо; newest — прислать 1 самое новое"),
+    "seller_lookups_per_run": ("Проверок продавцов за опрос", "для фильтров по рейтингу/стране"),
+    "quiet_hours": ("Тихие часы", "например 23:00-07:00, пусто — выкл."),
+    "quiet_mode": ("Режим тихих часов", "hold — придут утром; silent — без звука; drop — не слать"),
+    "digest_every_h": ("Дайджест каждые, ч", "для наблюдений в режиме «дайджест»"),
+    "deal_pct": ("Порог 💰 deal, %", "на сколько ниже медианы"),
+    "steal_pct": ("Порог 🔥 steal, %", ""),
+    "median_days": ("Окно медианы, дней", ""),
+    "median_min_count": ("Мин. объявлений для медианы", ""),
+    "default_shipping": ("Доставка по умолчанию, €", "для расчёта маржи"),
+    "hot_likes_per_hour": ("«Горячее»: лайков в час", ""),
+    "hot_min_likes": ("«Горячее»: минимум лайков", ""),
+    "daily_summary_hour": ("Час ежедневной сводки", "0–23"),
+    "stall_alert_hours": ("Тревога, если нет ответа Vinted, ч", ""),
+    "track_check_hours": ("Проверять отслеживаемые раз в, ч", ""),
+    "keep_days": ("Хранить историю, дней", ""),
+    "timezone": ("Часовой пояс", "Europe/Berlin"),
+    "show_photo": ("Фото в Telegram", ""),
+}
+
+
+def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль маршрутов
+    db = ctx.db
+    settings = ctx.settings
+    app = FastAPI(title="vinted-radar", docs_url="/api/docs", redoc_url=None)
+    templates = Jinja2Templates(directory=os.path.join(HERE, "templates"))
+    env = templates.env
+    env.filters["money"] = lambda v: fmt_money(v)
+    env.filters["ago"] = lambda ts: human_age(now() - ts) if ts else "—"
+    env.filters["dt"] = lambda ts: datetime.fromtimestamp(ts).strftime("%d.%m %H:%M") if ts else "—"
+    env.filters["flag"] = country_flag
+    env.filters["cond"] = lambda cid, txt=None: CONDITIONS.get(cid) or txt or ""
+    env.filters["jsonload"] = lambda s: json.loads(s) if s else []
+    env.globals["CONDITIONS"] = CONDITIONS
+    env.globals["DELIVER_MODES"] = DELIVER_MODES
+    env.globals["MODE_LABEL"] = {"instant": "🔔 сразу", "silent": "🔕 без звука",
+                                 "digest": "🗞 дайджест", "off": "⛔ не слать"}
+    app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
+    brand_cache: dict[str, tuple[float, list]] = {}
+
+    # ================================================================ доступ
+    @app.middleware("http")
+    async def auth(request: Request, call_next):
+        path = request.url.path
+        if path.startswith(OPEN_PATHS):
+            return await call_next(request)
+        pw = db.get_setting("web_password_hash")
+        token = request.headers.get("X-Radar-Token") or request.query_params.get("token")
+        if path.startswith("/api/"):
+            if token and token == db.secret("api_token", 24):
+                return await call_next(request)
+            if not pw or request.session.get("auth"):
+                return await call_next(request)
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        if pw and not request.session.get("auth"):
+            return RedirectResponse("/login?next=" + path, status_code=303)
+        return await call_next(request)
+
+    app.add_middleware(SessionMiddleware, secret_key=db.secret("session_secret", 32),
+                       max_age=30 * 86400, same_site="lax")
+    app.add_middleware(CORSMiddleware, allow_origin_regex=r"chrome-extension://.*",
+                       allow_methods=["*"], allow_headers=["*"])
+
+    def page(request: Request, name: str, **kw):
+        kw.setdefault("nav", name.split(".")[0])
+        kw["request"] = request
+        kw["paused"] = settings["paused"]
+        kw["blocked"] = ctx.client.blocked_until > now()
+        kw["has_password"] = bool(db.get_setting("web_password_hash"))
+        return templates.TemplateResponse(request, name, kw)
+
+    @app.get("/login", response_class=HTMLResponse)
+    async def login_form(request: Request, next: str = "/"):
+        return templates.TemplateResponse(request, "login.html", {"next": next, "error": None})
+
+    @app.post("/login")
+    async def login(request: Request, password: str = Form(""), next: str = Form("/")):
+        if verify_password(password, db.get_setting("web_password_hash")):
+            request.session["auth"] = True
+            return RedirectResponse(next if next.startswith("/") else "/", status_code=303)
+        time.sleep(1)
+        return templates.TemplateResponse(request, "login.html", {"next": next, "error": "Неверный пароль"},
+                                          status_code=401)
+
+    @app.get("/logout")
+    async def logout(request: Request):
+        request.session.clear()
+        return RedirectResponse("/login", status_code=303)
+
+    # ================================================================ данные
+    def feed_rows(state="matched", watch=None, tier=None, q=None, limit=48, offset=0, since=None):
+        sql = ["""SELECT wi.watch_id, wi.state, wi.reason, wi.flags, wi.deal_pct, wi.tier, wi.median,
+                  wi.created_at AS found_at, i.*, s.rating AS s_rating, s.reviews AS s_reviews,
+                  s.country AS s_country, w.data AS wdata
+                  FROM watch_items wi JOIN items i ON i.id = wi.item_id
+                  LEFT JOIN sellers s ON s.id = i.seller_id
+                  LEFT JOIN watches w ON w.id = wi.watch_id WHERE 1=1"""]
+        args: list = []
+        if state in ("matched", "rejected", "seeded"):
+            sql.append("AND wi.state=?")
+            args.append(state)
+        else:
+            sql.append("AND wi.state!='seeded'")
+        if watch:
+            sql.append("AND wi.watch_id=?")
+            args.append(int(watch))
+        if tier == "deals":
+            sql.append("AND wi.tier IS NOT NULL")
+        elif tier == "hot":
+            sql.append("AND wi.flags LIKE '%hot%'")
+        if q:
+            sql.append("AND (i.title LIKE ? OR i.brand LIKE ?)")
+            args += [f"%{q}%", f"%{q}%"]
+        if since:
+            sql.append("AND wi.created_at>=?")
+            args.append(since)
+        sql.append("AND i.id NOT IN (SELECT item_id FROM hidden)")
+        sql.append("ORDER BY wi.created_at DESC, i.id DESC LIMIT ? OFFSET ?")
+        args += [limit, offset]
+        rows = []
+        for r in db.q(" ".join(sql), args):
+            d = dict(r)
+            d["watch_name"] = Watch.from_json(d.pop("wdata")).name if r["wdata"] else ""
+            d["flags"] = json.loads(d["flags"] or "[]")
+            rows.append(d)
+        return rows
+
+    def watch_names():
+        return {w.id: w.name for w in db.watches()}
+
+    def counts(since):
+        r = db.q1("""SELECT SUM(state='matched') m, SUM(state='rejected') r, COUNT(*) n
+                     FROM watch_items WHERE created_at>=? AND state!='seeded'""", (since,))
+        sent = db.q1("SELECT COUNT(*) FROM outbox WHERE status='sent' AND sent_at>=? AND kind='item'",
+                     (since,))[0]
+        return {"matched": r["m"] or 0, "rejected": r["r"] or 0, "seen": r["n"] or 0, "sent": sent}
+
+    # ================================================================ страницы
+    @app.get("/", response_class=HTMLResponse)
+    async def dashboard(request: Request):
+        t = now()
+        start = t - 48 * 3600
+        hourly = {int(r[0]): r[1] for r in db.q(
+            "SELECT CAST((created_at - ?) / 3600 AS INT) b, COUNT(*) FROM watch_items "
+            "WHERE created_at>=? AND state='matched' GROUP BY b", (start, start))}
+        values = [hourly.get(i, 0) for i in range(48)]
+        labels = [datetime.fromtimestamp(start + i * 3600).strftime("%H") for i in range(48)]
+        events = db.q("SELECT * FROM events ORDER BY id DESC LIMIT 8")
+        return page(request, "dashboard.html",
+                    today=counts(t - 86400), week=counts(t - 7 * 86400),
+                    recent=feed_rows(limit=12), chart=bars(values, labels),
+                    watches=db.watch_rows(), names=watch_names(), events=events,
+                    client=ctx.client, started=ctx.started_at, settings=settings,
+                    chats=db.q("SELECT * FROM chats"), telegram=bool(ctx.telegram),
+                    pairing=db.secret("pairing_code", 4))
+
+    @app.get("/feed", response_class=HTMLResponse)
+    async def feed(request: Request, state: str = "matched", watch: str = "", tier: str = "",
+                   q: str = "", page_no: int = 1):
+        limit = 48
+        rows = feed_rows(state, watch or None, tier or None, q or None, limit, (page_no - 1) * limit)
+        ctxd = dict(rows=rows, state=state, watch=watch, tier=tier, q=q, page_no=page_no,
+                    names=watch_names(), more=len(rows) == limit)
+        if request.headers.get("HX-Request") and request.headers.get("HX-Target") == "feed-grid":
+            return templates.TemplateResponse(request, "_feed_grid.html", ctxd)
+        return page(request, "feed.html", **ctxd)
+
+    @app.get("/items/{iid}", response_class=HTMLResponse)
+    async def item_page(request: Request, iid: int):
+        it = db.item(iid)
+        if not it:
+            return page(request, "message.html", title="Не найдено", text="Объявления нет в базе.")
+        prices = [(r["ts"], r["price"]) for r in
+                  db.q("SELECT ts, price FROM price_points WHERE item_id=? ORDER BY ts", (iid,))]
+        likes = [(r["ts"], r["favourites"]) for r in
+                 db.q("SELECT ts, favourites FROM like_points WHERE item_id=? ORDER BY ts", (iid,))]
+        hits = db.q("""SELECT wi.*, w.data FROM watch_items wi LEFT JOIN watches w ON w.id=wi.watch_id
+                       WHERE wi.item_id=? ORDER BY wi.created_at""", (iid,))
+        seller = db.seller(it["seller_id"]) if it["seller_id"] else None
+        tracked = db.q1("SELECT * FROM tracked WHERE item_id=?", (iid,))
+        similar = db.q("""SELECT * FROM items WHERE brand=? COLLATE NOCASE AND id!=? AND
+                          (size=? OR ? IS NULL) ORDER BY first_seen DESC LIMIT 8""",
+                       (it["brand"], iid, it["size"], it["size"]))
+        return page(request, "item.html", it=it, seller=seller, tracked=tracked, similar=similar,
+                    hits=[(h, Watch.from_json(h["data"]).name if h["data"] else "") for h in hits],
+                    price_chart=step_line(prices, unit=" €") if prices else "",
+                    likes_chart=step_line(likes) if len(likes) > 1 else "", nav="feed")
+
+    @app.post("/items/{iid}/refresh", response_class=HTMLResponse)
+    async def item_refresh(request: Request, iid: int):
+        it = db.item(iid)
+        try:
+            info = await ctx.client.item_page(it["url"])
+        except VintedError as e:
+            return HTMLResponse(f'<span class="err">Ошибка: {e}</span>')
+        if info.get("favourites") is not None:
+            db.x("UPDATE items SET favourites=?, views=COALESCE(?, views) WHERE id=?",
+                 (info["favourites"], info.get("views"), iid))
+            db.x("INSERT INTO like_points(item_id, ts, favourites, views) VALUES(?,?,?,?)",
+                 (iid, now(), info["favourites"], info.get("views")))
+        if info.get("status"):
+            db.set_item_status(iid, info["status"])
+        return HTMLResponse(f'<span class="ok">Обновлено: ♥ {info.get("favourites")}, '
+                            f'👁 {info.get("views")}, статус {info.get("status") or "?"}</span>')
+
+    # ---------------------------------------------------------------- действия с вещью
+    @app.post("/items/{iid}/{action}", response_class=HTMLResponse)
+    async def item_action(iid: int, action: str):
+        it = db.item(iid)
+        if action == "hide":
+            db.hide(iid)
+            return HTMLResponse('<div class="card muted">Скрыто</div>')
+        if action == "track":
+            db.x("INSERT OR IGNORE INTO tracked(item_id, created_at, last_price, last_check)"
+                 " VALUES(?,?,?,?)", (iid, now(), it["price"] if it else None, now()))
+            return HTMLResponse('<span class="ok">⭐ Слежу</span>')
+        if action == "untrack":
+            db.x("DELETE FROM tracked WHERE item_id=?", (iid,))
+            return HTMLResponse('<span class="ok">Больше не слежу</span>')
+        if action == "block-seller" and it:
+            key = it["seller_login"] or (str(it["seller_id"]) if it["seller_id"] else None)
+            if key:
+                db.block("seller", key)
+                return HTMLResponse(f'<span class="ok">🚫 {key} в блок-листе</span>')
+        if action == "bought" and it:
+            db.x("INSERT INTO deals(item_id, title, brand, bought_price, bought_at) VALUES(?,?,?,?,?)",
+                 (iid, it["title"], it["brand"], it["total_price"] or it["price"], now()))
+            return HTMLResponse('<span class="ok">🛍 Добавлено в «Мои сделки»</span>')
+        return HTMLResponse('<span class="err">?</span>')
+
+    # ---------------------------------------------------------------- наблюдения
+    @app.get("/watches", response_class=HTMLResponse)
+    async def watches(request: Request):
+        rows = []
+        for r in db.watch_rows():
+            w = Watch.from_json(r["data"], r["id"])
+            med, n = ctx.poller.scorer.watch_median(r["id"])
+            rows.append((r, w, med, n))
+        ctx.poller.scorer.reset_cache()
+        return page(request, "watches.html", rows=rows)
+
+    @app.get("/watches/new", response_class=HTMLResponse)
+    async def watch_new(request: Request, url: str = "", q: str = ""):
+        w = Watch(interval_min=float(settings["default_interval_min"]), query=q)
+        note = None
+        if url:
+            try:
+                w, _ = parse_vinted_url(url)
+                w.interval_min = float(settings["default_interval_min"])
+            except UrlError as e:
+                note = str(e)
+        return page(request, "watch_form.html", w=w, note=note, nav="watches")
+
+    @app.get("/watches/{wid}/edit", response_class=HTMLResponse)
+    async def watch_edit(request: Request, wid: int):
+        w = db.watch(wid)
+        return page(request, "watch_form.html", w=w, note=None, nav="watches")
+
+    async def _form_watch(request: Request) -> Watch:
+        f = await request.form()
+
+        def lst(k):
+            return [x.strip() for x in str(f.get(k, "")).replace(";", ",").split(",") if x.strip()]
+
+        d = {k: f.get(k) for k in ("name", "query", "price_from", "price_to", "max_total",
+                                   "interval_min", "deliver", "min_deal_pct", "max_age_hours",
+                                   "seller_min_rating", "seller_min_reviews", "resale_price",
+                                   "shipping_cost", "note", "source_url")}
+        for k in ("brand_names", "brand_ids", "catalog_ids", "size_labels", "size_ids", "color_ids",
+                  "material_ids", "include", "exclude", "seller_countries"):
+            d[k] = lst(k)
+        d["status_ids"] = [int(x) for x in f.getlist("status_ids")]
+        for k in ("only_deals", "skip_business", "skip_fakes", "skip_damaged", "track_hot", "active"):
+            d[k] = f.get(k) == "on"
+        wid = f.get("id")
+        return Watch.from_dict(d, int(wid) if wid else None)
+
+    @app.post("/watches/save")
+    async def watch_save(request: Request):
+        w = await _form_watch(request)
+        if not w.is_searchable():
+            return page(request, "watch_form.html", w=w, note="Укажите текст поиска, бренд (id) или "
+                        "категорию — иначе искать нечего.", nav="watches")
+        db.save_watch(w)
+        ctx.poller.wake.set()
+        return RedirectResponse("/watches", status_code=303)
+
+    @app.post("/watches/preview", response_class=HTMLResponse)
+    async def watch_preview(request: Request):
+        w = await _form_watch(request)
+        w.id = None
+        if not w.is_searchable():
+            return HTMLResponse('<p class="err">Нужен текст поиска, бренд (id) или категория.</p>')
+        res = await ctx.poller.run_watch(w, dry_run=True, force_seed=False)
+        return templates.TemplateResponse(request, "_preview.html", {"res": res})
+
+    @app.post("/watches/{wid}/{action}")
+    async def watch_action(request: Request, wid: int, action: str):
+        w = db.watch(wid)
+        if not w:
+            return RedirectResponse("/watches", status_code=303)
+        if action == "toggle":
+            db.set_watch_active(wid, not w.active)
+        elif action == "delete":
+            db.delete_watch(wid)
+        elif action == "mode":
+            f = await request.form()
+            if f.get("deliver") in DELIVER_MODES:
+                w.deliver = f.get("deliver")
+                db.save_watch(w)
+        elif action == "run":
+            db.x("UPDATE watches SET next_run_at=0 WHERE id=?", (wid,))
+            ctx.poller.wake.set()
+        elif action == "reseed":
+            db.x("DELETE FROM watch_items WHERE watch_id=?", (wid,))
+            db.x("UPDATE watches SET seeded=0, next_run_at=0, found=0 WHERE id=?", (wid,))
+        elif action == "duplicate":
+            w.id = None
+            w.name = w.name + " (копия)"
+            w.active = False
+            db.save_watch(w)
+        if request.headers.get("HX-Request"):
+            return Response(headers={"HX-Redirect": "/watches"})
+        return RedirectResponse("/watches", status_code=303)
+
+    # ---------------------------------------------------------------- прочее
+    @app.get("/tracked", response_class=HTMLResponse)
+    async def tracked(request: Request):
+        rows = db.q("""SELECT t.*, i.title, i.url, i.photo, i.price, i.total_price, i.status,
+                       i.favourites, i.brand, i.size FROM tracked t LEFT JOIN items i ON i.id=t.item_id
+                       ORDER BY t.created_at DESC""")
+        return page(request, "tracked.html", rows=rows)
+
+    @app.get("/blocklist", response_class=HTMLResponse)
+    async def blocklist(request: Request):
+        return page(request, "blocklist.html", rows=db.q("SELECT * FROM blocklist ORDER BY kind, value"))
+
+    @app.post("/blocklist/add")
+    async def block_add(kind: str = Form(...), value: str = Form(...), note: str = Form("")):
+        if kind in ("seller", "word", "brand") and value.strip():
+            for v in value.split(","):
+                if v.strip():
+                    db.block(kind, v.strip(), note)
+        return RedirectResponse("/blocklist", status_code=303)
+
+    @app.post("/blocklist/{bid}/delete")
+    async def block_del(bid: int):
+        db.unblock(bid)
+        return RedirectResponse("/blocklist", status_code=303)
+
+    @app.get("/deals", response_class=HTMLResponse)
+    async def deals(request: Request):
+        rows = db.q("SELECT * FROM deals ORDER BY COALESCE(sold_at, bought_at) DESC")
+        tot = {"invested": 0.0, "revenue": 0.0, "profit": 0.0, "open": 0, "closed": 0}
+        by_brand: dict = {}
+        for r in rows:
+            cost = (r["bought_price"] or 0) + (r["costs"] or 0)
+            tot["invested"] += cost
+            if r["sold_price"] is not None:
+                tot["revenue"] += r["sold_price"]
+                p = r["sold_price"] - cost
+                tot["profit"] += p
+                tot["closed"] += 1
+                b = by_brand.setdefault(r["brand"] or "—", [0, 0.0, []])
+                b[0] += 1
+                b[1] += p
+                b[2].append(r["sold_price"])
+            else:
+                tot["open"] += 1
+        roi = tot["profit"] / tot["invested"] * 100 if tot["invested"] else 0
+        return page(request, "deals.html", rows=rows, tot=tot, roi=roi,
+                    by_brand=sorted(by_brand.items(), key=lambda x: -x[1][1]))
+
+    @app.post("/deals/save")
+    async def deal_save(request: Request):
+        f = await request.form()
+
+        def num(k):
+            v = str(f.get(k) or "").replace(",", ".").strip()
+            return float(v) if v else None
+
+        def date(k):
+            v = str(f.get(k) or "").strip()
+            return datetime.strptime(v, "%Y-%m-%d").timestamp() if v else None
+
+        vals = (f.get("title"), f.get("brand"), num("bought_price"), date("bought_at"),
+                num("sold_price"), date("sold_at"), num("costs"), f.get("note"))
+        if f.get("id"):
+            db.x("""UPDATE deals SET title=?, brand=?, bought_price=?, bought_at=?, sold_price=?,
+                    sold_at=?, costs=?, note=? WHERE id=?""", (*vals, int(f.get("id"))))
+        else:
+            db.x("""INSERT INTO deals(title, brand, bought_price, bought_at, sold_price, sold_at,
+                    costs, note) VALUES(?,?,?,?,?,?,?,?)""", vals)
+        return RedirectResponse("/deals", status_code=303)
+
+    @app.post("/deals/{did}/delete")
+    async def deal_del(did: int):
+        db.x("DELETE FROM deals WHERE id=?", (did,))
+        return RedirectResponse("/deals", status_code=303)
+
+    @app.get("/stats", response_class=HTMLResponse)
+    async def stats(request: Request, days: int = 7):
+        since = now() - days * 86400
+        brands = db.q("""SELECT i.brand, COUNT(*) n, AVG(i.total_price) avg,
+                         SUM(wi.state='matched') m FROM watch_items wi JOIN items i ON i.id=wi.item_id
+                         WHERE wi.created_at>=? AND i.brand IS NOT NULL AND wi.state!='seeded'
+                         GROUP BY i.brand ORDER BY n DESC LIMIT 20""", (since,))
+        hours = {int(r[0]): r[1] for r in db.q(
+            """SELECT CAST(strftime('%H', created_at, 'unixepoch', 'localtime') AS INT), COUNT(*)
+               FROM watch_items WHERE created_at>=? AND state!='seeded' GROUP BY 1""", (since,))}
+        reasons = db.q("""SELECT reason, COUNT(*) n FROM watch_items WHERE state='rejected'
+                          AND created_at>=? GROUP BY reason ORDER BY n DESC LIMIT 12""", (since,))
+        per_watch = []
+        for r in db.watch_rows():
+            w = Watch.from_json(r["data"], r["id"])
+            c = db.q1("""SELECT SUM(state='matched') m, SUM(state='rejected') rj, COUNT(*) n
+                         FROM watch_items WHERE watch_id=? AND created_at>=? AND state!='seeded'""",
+                      (r["id"], since))
+            med, n = ctx.poller.scorer.watch_median(r["id"])
+            per_watch.append((w, c, med, n))
+        ctx.poller.scorer.reset_cache()
+        return page(request, "stats.html", days=days, brands=brands, per_watch=per_watch,
+                    reasons=reasons,
+                    hours_chart=bars([hours.get(h, 0) for h in range(24)], [f"{h}" for h in range(24)]))
+
+    @app.get("/logs", response_class=HTMLResponse)
+    async def logs(request: Request):
+        events = db.q("SELECT * FROM events ORDER BY id DESC LIMIT 200")
+        failed = db.q("SELECT * FROM outbox WHERE status='failed' ORDER BY id DESC LIMIT 30")
+        return page(request, "logs.html", events=events, failed=failed)
+
+    # ---------------------------------------------------------------- настройки
+    @app.get("/settings", response_class=HTMLResponse)
+    async def settings_page(request: Request, saved: int = 0):
+        return page(request, "settings.html", values=settings.all(), labels=SETTING_LABELS,
+                    defaults=DEFAULTS, saved=saved, pairing=db.secret("pairing_code", 4),
+                    api_token=db.secret("api_token", 24), chats=db.q("SELECT * FROM chats"),
+                    telegram=bool(ctx.telegram))
+
+    @app.post("/settings/save")
+    async def settings_save(request: Request):
+        f = await request.form()
+        for k, default in DEFAULTS.items():
+            if isinstance(default, bool):
+                settings.set(k, f.get(k) == "on")
+            elif k in f:
+                try:
+                    settings.set(k, f.get(k))
+                except ValueError:
+                    pass
+        ctx.client.min_gap = float(settings["min_gap_s"])
+        ctx.client.source = settings["source"]
+        ctx.poller.wake.set()
+        return RedirectResponse("/settings?saved=1", status_code=303)
+
+    @app.post("/settings/password")
+    async def settings_password(request: Request, password: str = Form("")):
+        db.set_setting("web_password_hash", hash_password(password) if password else "")
+        request.session["auth"] = True
+        return RedirectResponse("/settings?saved=1", status_code=303)
+
+    @app.post("/settings/token")
+    async def settings_token():
+        db.set_setting("api_token", "")
+        db.secret("api_token", 24)
+        return RedirectResponse("/settings?saved=1", status_code=303)
+
+    @app.post("/settings/chat/{chat_id}/delete")
+    async def chat_delete(chat_id: int):
+        db.x("DELETE FROM chats WHERE chat_id=?", (chat_id,))
+        return RedirectResponse("/settings", status_code=303)
+
+    @app.post("/settings/pause")
+    async def toggle_pause():
+        settings.set("paused", not settings["paused"])
+        ctx.poller.wake.set()
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/settings/test-telegram")
+    async def test_telegram():
+        await ctx.notifier.text("🧪 Тестовое сообщение из веб-интерфейса vinted-radar.")
+        return RedirectResponse("/settings?saved=1", status_code=303)
+
+    @app.get("/settings/export")
+    async def export_yaml():
+        import yaml
+        data = {"watches": [json.loads(w.to_json()) | {"active": w.active} for w in db.watches()],
+                "blocklist": [dict(kind=r["kind"], value=r["value"]) for r in
+                              db.q("SELECT kind, value FROM blocklist")],
+                "settings": settings.all()}
+        body = yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
+        return Response(body, media_type="application/x-yaml", headers={
+            "Content-Disposition": f'attachment; filename="radar-{time.strftime("%Y%m%d")}.yaml"'})
+
+    @app.post("/settings/import")
+    async def import_yaml(file: UploadFile = File(...), with_settings: str = Form("")):
+        import yaml
+        data = yaml.safe_load(io.BytesIO(await file.read())) or {}
+        for d in data.get("watches", []):
+            db.save_watch(Watch.from_dict(d))
+        for b in data.get("blocklist", []):
+            db.block(b["kind"], b["value"])
+        if with_settings == "on":
+            for k, v in (data.get("settings") or {}).items():
+                if k in DEFAULTS:
+                    settings.set(k, v)
+        return RedirectResponse("/watches", status_code=303)
+
+    @app.get("/settings/backup")
+    async def backup_download():
+        path = db.backup(os.path.join(ctx.env.data_dir, "backups"))
+        with open(path, "rb") as fh:
+            data = fh.read()
+        return Response(data, media_type="application/octet-stream", headers={
+            "Content-Disposition": f'attachment; filename="{os.path.basename(path)}"'})
+
+    # ================================================================ REST API
+    @app.get("/api/health")
+    async def api_health():
+        return {"ok": True, "version": _version(), "paused": settings["paused"],
+                "blocked": ctx.client.blocked_until > now(),
+                "last_ok_at": ctx.client.last_ok_at, "watches": len(db.watches(active_only=True))}
+
+    @app.get("/api/status")
+    async def api_status():
+        t = now()
+        return {"today": counts(t - 86400), "requests": ctx.client.requests_made,
+                "source": ctx.client.last_source, "last_error": ctx.client.last_error,
+                "blocked_until": ctx.client.blocked_until, "paused": settings["paused"]}
+
+    @app.get("/api/watches")
+    async def api_watches():
+        out = []
+        for r in db.watch_rows():
+            d = json.loads(r["data"])
+            d.update(id=r["id"], active=bool(r["active"]), found=r["found"], sent=r["sent"],
+                     last_error=r["last_error"], last_run_at=r["last_run_at"])
+            out.append(d)
+        return out
+
+    @app.post("/api/watches")
+    async def api_watch_create(request: Request):
+        body = await request.json()
+        try:
+            if body.get("url"):
+                w, _ = parse_vinted_url(body["url"])
+                for k, v in body.items():
+                    if k not in ("url", "id") and v not in (None, "", []):
+                        setattr(w, k, v)
+            else:
+                w = Watch.from_dict(body)
+        except UrlError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        if not w.interval_min:
+            w.interval_min = float(settings["default_interval_min"])
+        w.id = None
+        w = db.save_watch(w)
+        ctx.poller.wake.set()
+        return {"ok": True, "id": w.id, "name": w.name}
+
+    @app.patch("/api/watches/{wid}")
+    async def api_watch_patch(wid: int, request: Request):
+        w = db.watch(wid)
+        if not w:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        body = await request.json()
+        d = json.loads(w.to_json()) | {k: v for k, v in body.items() if k != "id"}
+        w2 = Watch.from_dict(d, wid)
+        db.save_watch(w2)
+        if "active" in body:
+            db.set_watch_active(wid, bool(body["active"]))
+        return {"ok": True}
+
+    @app.delete("/api/watches/{wid}")
+    async def api_watch_delete(wid: int):
+        db.delete_watch(wid)
+        return {"ok": True}
+
+    @app.post("/api/parse-url")
+    async def api_parse_url(request: Request):
+        body = await request.json()
+        try:
+            w, domain = parse_vinted_url(body.get("url", ""))
+        except UrlError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"domain": domain, "watch": json.loads(w.to_json())}
+
+    @app.get("/api/brands")
+    async def api_brands(q: str = ""):
+        q = q.strip().lower()
+        if len(q) < 2:
+            return []
+        hit = brand_cache.get(q)
+        if hit and now() - hit[0] < 86400:
+            return hit[1]
+        try:
+            res = await ctx.client.brands(q)
+        except Exception as e:  # noqa: BLE001
+            return JSONResponse({"error": str(e)}, status_code=502)
+        brand_cache[q] = (now(), res)
+        return res
+
+    @app.post("/api/score")
+    async def api_score(request: Request):
+        """Оценка вещей для расширения: [{id, brand?, size?, price?}] → статус и выгодность."""
+        body = await request.json()
+        items = body.get("items", [])[:120]
+        hidden = db.hidden_ids()
+        block = db.blocklist()
+        tracked = {r[0] for r in db.q("SELECT item_id FROM tracked")}
+        scorer = ctx.poller.scorer
+        scorer.reset_cache()
+        min_n = int(settings["median_min_count"])
+        out = {}
+        for x in items:
+            try:
+                iid = int(x.get("id"))
+            except (TypeError, ValueError):
+                continue
+            row = db.item(iid)
+            brand = x.get("brand") or (row["brand"] if row else None)
+            size = x.get("size") or (row["size"] if row else None)
+            price = x.get("price") if x.get("price") is not None else (
+                row["total_price"] if row else None)
+            med, n = scorer.group_median(brand, size)
+            if (med is None or n < min_n) and brand:
+                med, n = scorer.group_median(brand, None)
+            deal = round((1 - float(price) / med) * 100, 1) if med and price and n >= min_n else None
+            seller = (row["seller_login"] or "").lower() if row else (x.get("seller") or "").lower()
+            out[str(iid)] = {
+                "known": row is not None,
+                "first_seen": row["first_seen"] if row else None,
+                "hidden": iid in hidden, "tracked": iid in tracked,
+                "seller_blocked": bool(seller and seller in block.sellers),
+                "median": round(med, 2) if med and n >= min_n else None, "n": n,
+                "deal_pct": deal,
+                "tier": ("steal" if deal is not None and deal >= float(settings["steal_pct"]) else
+                         "deal" if deal is not None and deal >= float(settings["deal_pct"]) else None),
+            }
+        return out
+
+    @app.post("/api/track")
+    async def api_track(request: Request):
+        b = await request.json()
+        iid = int(b["id"])
+        if not db.item(iid):
+            db.x("""INSERT OR IGNORE INTO items(id, title, url, brand, size, price, total_price, photo,
+                    seller_login, source, first_seen, last_seen) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 (iid, b.get("title"), b.get("url"), b.get("brand"), b.get("size"), b.get("price"),
+                  b.get("total_price") or b.get("price"), b.get("photo"), b.get("seller"),
+                  "extension", now(), now()))
+        db.x("INSERT OR IGNORE INTO tracked(item_id, created_at, last_price, last_check) VALUES(?,?,?,?)",
+             (iid, now(), b.get("price"), now()))
+        return {"ok": True}
+
+    @app.post("/api/block")
+    async def api_block(request: Request):
+        b = await request.json()
+        kind = b.get("kind", "seller")
+        if kind not in ("seller", "word", "brand") or not b.get("value"):
+            return JSONResponse({"error": "bad request"}, status_code=400)
+        db.block(kind, str(b["value"]))
+        return {"ok": True}
+
+    @app.post("/api/hide")
+    async def api_hide(request: Request):
+        b = await request.json()
+        db.hide(int(b["id"]))
+        return {"ok": True}
+
+    @app.get("/api/feed")
+    async def api_feed(limit: int = 20, tier: str = ""):
+        rows = feed_rows(limit=min(limit, 100), tier=tier or None)
+        keys = ("id", "title", "url", "photo", "brand", "size", "price", "total_price", "favourites",
+                "deal_pct", "tier", "median", "found_at", "watch_name", "flags")
+        return [{k: r.get(k) for k in keys} for r in rows]
+
+    return app
+
+
+def _version() -> str:
+    from .. import __version__
+    return __version__
