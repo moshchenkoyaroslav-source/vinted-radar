@@ -3,6 +3,7 @@
 {% block content %}
 {% if not telegram %}<div class="alert bad">Telegram не настроен: впишите <code>TELEGRAM_TOKEN</code> в <code>.env</code> и перезапустите бота.</div>
 {% elif not chats %}<div class="alert warn">Бот ещё не привязан к чату. Напишите вашему боту в Telegram: <code>/start {{ pairing }}</code></div>{% endif %}
+{% for t in health_problems %}<div class="alert bad">{{ t }}</div>{% endfor %}
 {% if blocked %}<div class="alert bad">⛔ Vinted ограничил запросы: пауза ещё {{ client.blocked_until|until }}. Последняя ошибка: {{ client.last_error }}</div>{% endif %}
 
 <div class="grid stats">
@@ -33,6 +34,17 @@
     {% else %}<tr><td><a href="/watches/new">+ создать первое наблюдение</a></td></tr>{% endfor %}</table>
   </div>
   <div class="panel">
+    <b>Raspberry Pi</b>
+    <table class="kv">
+      {% if health.temp_c is not none %}<tr><td>🌡 Температура</td><td class="{{ 'err' if health.temp_c >= 80 else 'ok' if health.temp_c < 65 else '' }}">{{ health.temp_c }} °C</td></tr>{% endif %}
+      {% if health.disk_free_mb is not none %}<tr><td>💾 Свободно на карте</td><td class="{{ 'err' if health.disk_free_mb < 500 else '' }}">{{ '%.1f'|format(health.disk_free_mb / 1024) }} из {{ '%.0f'|format(health.disk_total_mb / 1024) }} ГБ</td></tr>{% endif %}
+      {% if health.mem_avail_mb is not none %}<tr><td>🧠 Свободная память</td><td>{{ health.mem_avail_mb }} из {{ health.mem_total_mb }} МБ</td></tr>{% endif %}
+      {% if health.load1 is not none %}<tr><td>Нагрузка</td><td>{{ health.load1 }}</td></tr>{% endif %}
+      {% if health.throttled is not none %}<tr><td>⚡ Питание</td><td class="{{ 'err' if health.undervoltage_now else '' }}">{{ 'не хватает!' if health.undervoltage_now else 'были просадки' if health.undervoltage_ever else 'в норме' }}</td></tr>{% endif %}
+      {% if health.uptime_s %}<tr><td>Без перезагрузки</td><td>{{ (health.uptime_s / 86400)|round(1) }} дн.</td></tr>{% endif %}
+      <tr><td>База</td><td>{{ health.db_mb }} МБ</td></tr>
+      <tr><td>🤖 AI сегодня</td><td>{% if ai_ready %}${{ '%.2f'|format(ai_spent) }} из ${{ settings['ai_daily_budget_usd'] }}{% else %}<span class="muted">не настроен</span>{% endif %}</td></tr>
+    </table>
     <b>События</b>
     {% for e in events %}<div class="meta">{{ e.ts|dt }} · {{ e.message }}</div>{% else %}<div class="muted">Тихо.</div>{% endfor %}
     <p><a href="/logs">журнал →</a></p>

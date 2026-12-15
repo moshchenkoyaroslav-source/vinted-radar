@@ -22,6 +22,7 @@ from ..config import DEFAULTS
 from ..engine.market import WEEKDAYS, brands_overview, cheapest_now, market_stats
 from ..engine.risk import scam_signals
 from ..engine.watch import DELIVER_MODES, Watch
+from ..health import problems
 from ..notify.formatter import country_flag
 from ..util import fmt_money, human_age, median, now
 from ..vinted.errors import VintedError
@@ -221,7 +222,9 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
                     watches=db.watch_rows(), names=watch_names(), events=events,
                     client=ctx.client, started=ctx.started_at, settings=settings,
                     chats=db.q("SELECT * FROM chats"), telegram=bool(ctx.telegram),
-                    pairing=db.secret("pairing_code", 4))
+                    pairing=db.secret("pairing_code", 4), health=ctx.health(),
+                    health_problems=[t for _, t in problems(ctx.health())],
+                    ai_spent=ctx.ai.spent_today(), ai_ready=ctx.ai.available)
 
     @app.get("/feed", response_class=HTMLResponse)
     async def feed(request: Request, state: str = "matched", watch: str = "", tier: str = "",
@@ -286,6 +289,15 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
         db.save_item_page(iid, info, risks)
         return HTMLResponse("", headers={"HX-Refresh": "true"})
 
+    def seller_watch(sid: int, login: str) -> Watch:
+        """Наблюдение за продавцом: существующее или новое."""
+        for w in db.watches():
+            if w.seller_id == sid:
+                return w
+        w = db.save_watch(Watch.for_seller(sid, login, float(settings["seller_watch_interval_min"])))
+        ctx.poller.wake.set()
+        return w
+
     # ---------------------------------------------------------------- действия с вещью
     @app.post("/items/{iid}/{action}", response_class=HTMLResponse)
     async def item_action(iid: int, action: str):
@@ -305,6 +317,12 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
             if key:
                 db.block("seller", key)
                 return HTMLResponse(f'<span class="ok">🚫 {key} в блок-листе</span>')
+        if action == "watch-seller" and it:
+            if not it["seller_id"]:
+                return HTMLResponse('<span class="err">Id продавца неизвестен — нажмите «🔄 Обновить с Vinted»</span>')
+            w = seller_watch(it["seller_id"], it["seller_login"] or "")
+            return HTMLResponse(f'<span class="ok">👤 Слежу за продавцом: '
+                                f'<a href="/watches/{w.id}/edit">наблюдение #{w.id}</a></span>')
         if action == "bought" and it:
             db.x("INSERT INTO deals(item_id, title, brand, bought_price, bought_at) VALUES(?,?,?,?,?)",
                  (iid, it["title"], it["brand"], it["total_price"] or it["price"], now()))
@@ -348,7 +366,8 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
         d = {k: f.get(k) for k in ("name", "query", "price_from", "price_to", "max_total",
                                    "interval_min", "deliver", "min_deal_pct", "max_age_hours",
                                    "seller_min_rating", "seller_min_reviews", "resale_price",
-                                   "shipping_cost", "note", "source_url")}
+                                   "shipping_cost", "note", "source_url", "seller_id",
+                                   "seller_login")}
         for k in ("brand_names", "brand_ids", "catalog_ids", "size_labels", "size_ids", "color_ids",
                   "material_ids", "include", "exclude", "seller_countries"):
             d[k] = lst(k)
@@ -717,7 +736,7 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
         return {"ok": True, "version": _version(), "paused": settings["paused"],
                 "blocked": ctx.client.blocked_until > now(),
                 "last_ok_at": ctx.client.last_ok_at, "watches": len(db.watches(active_only=True)),
-                "ai": ctx.ai.available}
+                "ai": ctx.ai.available, "system": ctx.health()}
 
     @app.get("/api/status")
     async def api_status():
@@ -749,6 +768,12 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
                 w = Watch.from_dict(body)
         except UrlError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
+        if w.seller_id:
+            if not body.get("url") and "interval_min" not in body:
+                w.interval_min = float(settings["seller_watch_interval_min"])
+            existing = next((x for x in db.watches() if x.seller_id == w.seller_id), None)
+            if existing:
+                return {"ok": True, "id": existing.id, "name": existing.name, "existing": True}
         if not w.interval_min:
             w.interval_min = float(settings["default_interval_min"])
         w.id = None

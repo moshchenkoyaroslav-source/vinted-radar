@@ -34,6 +34,7 @@ COMMANDS = [
     ("list", "Мои наблюдения"), ("add", "Новое наблюдение"), ("status", "Состояние бота"),
     ("deals", "Лучшие находки за сутки"), ("stats", "Статистика"),
     ("market", "Рынок: цены и тренды брендов"), ("report", "Отчёт за неделю"),
+    ("backup", "Копия базы в чат"),
     ("tracked", "Вещи, за которыми слежу"), ("block", "Блок-лист"),
     ("quiet", "Тихие часы"), ("pause", "Пауза"), ("resume", "Продолжить"),
     ("settings", "Настройки"), ("web", "Веб-интерфейс"), ("ai", "AI-оценка: статус и расходы"),
@@ -61,7 +62,8 @@ HELP = """<b>vinted-radar</b> — слежу за Vinted и присылаю н�
 /quiet 23-07 | off — тихие часы · /digest 3 — дайджест раз в 3 ч
 /mode N instant|silent|digest|off — как присылать по наблюдению N
 /settings — основные настройки · /web — адрес веб-интерфейса
-/status — состояние, ошибки, защита Vinted
+/status — состояние, ошибки, защита Vinted, здоровье Pi
+/backup — прислать копию базы (раз в неделю приходит сама)
 
 Подсказка: просто пришлите ссылку поиска Vinted — я предложу создать наблюдение."""
 
@@ -144,8 +146,14 @@ class TelegramService:
             kb.button(text="⏸ Поиск", callback_data=f"wp:{watch_id}")
         if getattr(self.app, "ai", None) is not None and self.app.ai.available:
             kb.button(text="🤖 AI-оценка", callback_data=f"ai:{it.id}")
-        kb.adjust(1, 2, 2, 1)
+        if it.seller_id and not (watch_id and self._is_seller_watch(watch_id)):
+            kb.button(text="👤 Все вещи продавца", callback_data=f"sw:{it.id}")
+        kb.adjust(1, 2, 2, 2)
         return kb.as_markup()
+
+    def _is_seller_watch(self, wid: int) -> bool:
+        w = self.app.db.watch(wid)
+        return bool(w and w.seller_id)
 
     async def send_item(self, chat_id: int, it, payload: dict, silent: bool = False,
                         watch_id: int | None = None) -> int:
@@ -169,6 +177,11 @@ class TelegramService:
             raise RetryLater(e.retry_after + 1) from e
         except TelegramForbiddenError as e:
             raise PermanentError(str(e)) from e
+
+    async def send_document(self, chat_id: int, path: str, caption: str = "") -> None:
+        from aiogram.types import FSInputFile
+        await self.bot.send_document(chat_id, FSInputFile(path), caption=caption,
+                                     disable_notification=True)
 
     async def send_text(self, chat_id: int, text: str, silent: bool = False) -> int:
         try:
@@ -698,6 +711,27 @@ class TelegramService:
                 await cb.answer("⏸ Наблюдение на паузе")
                 await cb.message.answer(f"⏸ Наблюдение #{val} на паузе.", reply_markup=kb.as_markup())
 
+        @r.callback_query(F.data.startswith("sw:"))
+        async def seller_watch_button(cb: CallbackQuery):
+            if not self._allowed(cb.message.chat.id):
+                return
+            it = db.item(int(cb.data.split(":", 1)[1]))
+            if not it or not it["seller_id"]:
+                await cb.answer("Не знаю продавца")
+                return
+            existing = next((w for w in db.watches() if w.seller_id == it["seller_id"]), None)
+            if existing:
+                await cb.answer(f"Уже слежу: #{existing.id}")
+                return
+            w = db.save_watch(Watch.for_seller(it["seller_id"], it["seller_login"] or "",
+                                               float(self.app.settings["seller_watch_interval_min"])))
+            self.app.poller.wake.set()
+            await cb.answer("👤 Слежу за продавцом")
+            await cb.message.answer(
+                f"👤 Наблюдение #{w.id}: все новые вещи продавца "
+                f"<b>{escape(it['seller_login'] or str(it['seller_id']))}</b>, опрос раз в "
+                f"{w.interval_min:g} мин. Первый проход тихий. Фильтры: /list → #{w.id}.")
+
         @r.callback_query(F.data.startswith("ai:"))
         async def ai_button(cb: CallbackQuery):
             if not self._allowed(cb.message.chat.id):
@@ -720,6 +754,19 @@ class TelegramService:
             if not st.n and size:            # «Stone Island» без размера
                 st = market_stats(db, self.app.settings, arg, None, 30)
             await msg.answer(market_text(st))
+
+        @r.message(Command("backup"))
+        async def backup(msg: Message):
+            if not self._allowed(msg.chat.id):
+                return
+            await msg.answer("💾 Делаю копию базы…")
+            try:
+                res = await self.app.send_backup()
+            except Exception as e:  # noqa: BLE001
+                log.exception("копия базы")
+                res = f"Не получилось: {e}"
+            if res != "Отправлено":
+                await msg.answer(escape(res))
 
         @r.message(Command("report"))
         async def report(msg: Message):
@@ -934,6 +981,8 @@ class TelegramService:
 
 def watch_summary(w: Watch) -> str:
     parts = [f"<b>{escape(w.name)}</b>"]
+    if w.seller_id:
+        parts.append(f"👤 Все новые вещи продавца {escape(w.seller_login or str(w.seller_id))}")
     if w.query:
         parts.append(f"Поиск: «{escape(w.query)}»")
     if w.brand_names or w.brand_ids:

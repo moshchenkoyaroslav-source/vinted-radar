@@ -16,6 +16,7 @@
         {% else %}<button hx-post="/items/{{ it.id }}/track" hx-target="#item-actions" hx-swap="beforeend">⭐ Следить</button>{% endif %}
         <button hx-post="/items/{{ it.id }}/refresh" hx-target="#item-actions" hx-swap="beforeend">🔄 Обновить с Vinted</button>
         <button hx-post="/items/{{ it.id }}/bought" hx-target="#item-actions" hx-swap="beforeend">🛍 Я купил</button>
+        {% if it.seller_id %}<button hx-post="/items/{{ it.id }}/watch-seller" hx-target="#item-actions" hx-swap="beforeend" title="Присылать все новые вещи этого продавца">👤 Следить за продавцом</button>{% endif %}
         <button class="danger" hx-post="/items/{{ it.id }}/block-seller" hx-target="#item-actions" hx-swap="beforeend" hx-confirm="Заблокировать продавца?">🚫 Продавец</button>
       </div>
     </div>

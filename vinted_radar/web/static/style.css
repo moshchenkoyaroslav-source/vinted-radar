@@ -78,3 +78,11 @@ table.heat th{font-weight:normal;color:var(--muted);padding:0 2px}
 table.heat td{text-align:center;min-width:18px;height:20px;border-radius:3px;padding:0;
   background:color-mix(in srgb,var(--accent) calc(var(--a,0)*100%),transparent);color:var(--fg,inherit)}
 form.panel.row label{display:flex;flex-direction:column;font-size:12px;color:var(--muted);gap:2px}
+@media (max-width:700px){
+  .nav{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding:6px 10px}
+  .nav::-webkit-scrollbar{display:none}
+  .nav a.tab,.nav .logo{white-space:nowrap;flex:none}
+  .nav .logo{margin-right:4px}
+  .nav .right{flex:none}
+  main{padding-left:10px;padding-right:10px}
+}

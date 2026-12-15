@@ -36,6 +36,7 @@ class App:
         from .ai import AiAdvisor
         self.ai = AiAdvisor(self.db, s, vinted=self.client, scorer=self.poller.scorer)
         self.poller.ai = self.ai
+        self.notifier.weekly_hooks.append(self.weekly_backup)
         self.started_at = now()
         self._tasks: list[asyncio.Task] = []
         self._web_server = None
@@ -113,8 +114,51 @@ class App:
                     last_cleanup = now()
                 await self.check_stall()
                 await self.check_tracked()
+                await self.check_health()
             except Exception:  # noqa: BLE001
                 log.exception("ошибка обслуживания")
+
+    def health(self) -> dict:
+        from .health import system_health
+        return system_health(self.env.data_dir, self.db.path if self.db.path != ":memory:" else None)
+
+    async def check_health(self) -> None:
+        if not self.settings["health_alerts"]:
+            return
+        from .health import problems
+        for key, text in problems(self.health()):
+            await self.notifier.system_alert(text, key=f"health_{key}", every_s=6 * 3600)
+
+    async def weekly_backup(self) -> None:
+        if self.settings["backup_to_telegram"]:
+            await self.send_backup()
+
+    async def send_backup(self) -> str:
+        """Сжатая копия базы — в Telegram (на случай, если карта памяти Pi умрёт)."""
+        import gzip
+        import os
+        import shutil
+        if not self.telegram or self.db.path == ":memory:":
+            return "Telegram не настроен — копия только в data/backups"
+        path = self.db.backup(os.path.join(self.env.data_dir, "backups"))
+        gz = path + ".gz"
+        with open(path, "rb") as src, gzip.open(gz, "wb", compresslevel=6) as dst:
+            shutil.copyfileobj(src, dst)
+        try:
+            size_mb = os.path.getsize(gz) / 2**20
+            if size_mb > 49:
+                return (f"Копия базы {size_mb:.0f} МБ — больше лимита Telegram (50 МБ). "
+                        "Она сохранена на Pi в data/backups; уменьшите «Хранить историю, дней».")
+            caption = (f"💾 Копия базы vinted-radar ({size_mb:.1f} МБ). Восстановление: распакуйте "
+                       "в data/radar.db при остановленном боте.")
+            for chat in self.db.chats():
+                await self.telegram.send_document(chat, gz, caption)
+            return "Отправлено"
+        finally:
+            try:
+                os.remove(gz)
+            except OSError:
+                pass
 
     async def check_stall(self) -> None:
         hours = float(self.settings["stall_alert_hours"])
@@ -193,6 +237,8 @@ class App:
         lines.append(f"Очередь: {pending} к отправке, {digest} в дайджесте")
         if self.settings["quiet_hours"]:
             lines.append(f"🌙 Тихие часы: {self.settings['quiet_hours']}")
+        from .health import health_line
+        lines.append("Pi: " + health_line(self.health()))
         return "\n".join(lines)
 
     def stats_text(self, days: int = 7) -> str:

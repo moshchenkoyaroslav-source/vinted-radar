@@ -98,6 +98,7 @@
   function pageType() {
     const p = location.pathname;
     if (/\/items\/\d+/.test(p)) return "item";
+    if (/^\/member\/\d+/.test(p)) return "member";
     const q = new URLSearchParams(location.search);
     if (/^\/(catalog|brand\/)/.test(p) || q.has("search_text")) return "catalog";
     return "other";
@@ -232,6 +233,25 @@
     name.focus();
   }
 
+  // ------------------------------------------------------------------ страница продавца
+  function renderMember() {
+    if (!cfg.addButton) return;
+    const m = location.pathname.match(/^\/member\/(\d+)(?:-([^/?#]+))?/);
+    if (!m) return;
+    const login = m[2] ? decodeURIComponent(m[2]) : "";
+    const w = ui();
+    const btn = h("button", { class: "fab", title: "Присылать в Telegram все новые вещи этого продавца" },
+                  "📡 Следить за продавцом");
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      const r = await api("POST", "/api/watches", { seller_id: Number(m[1]), seller_login: login });
+      btn.textContent = r.ok ? (r.data.existing ? `✅ Уже слежу (#${r.data.id})` : `✅ Наблюдение #${r.data.id}`)
+                             : "⚠️ " + r.error;
+      if (!r.ok) btn.disabled = false;
+    });
+    w.replaceChildren(btn);
+  }
+
   // ------------------------------------------------------------------ страница вещи
   function meta(prop) {
     return document.querySelector(`meta[property="${prop}"],meta[name="${prop}"]`)?.getAttribute("content") || null;
@@ -260,7 +280,11 @@
     if ((it.price === undefined || it.price === null) && ogOk) it.price = VR.parseMoney(meta("product:price:amount"));
     const seller = [...document.querySelectorAll('a[href*="/member/"]')]
       .map((a) => a.getAttribute("href")).find((x) => /\/member\/\d+-[^/?#]+/.test(x));
-    if (seller) it.seller = decodeURIComponent(seller.match(/\/member\/\d+-([^/?#]+)/)[1]);
+    if (seller) {
+      const sm = seller.match(/\/member\/(\d+)-([^/?#]+)/);
+      it.sellerId = Number(sm[1]);
+      it.seller = decodeURIComponent(sm[2]);
+    }
     it.total = VR.estimateTotal(it.price);
     return it;
   }
@@ -352,6 +376,13 @@
       });
       buttons.push(aiBtn);
     }
+    if (it.sellerId) {
+      buttons.push(act("👤 Все вещи продавца", "", async () => {
+        const res = await api("POST", "/api/watches", { seller_id: it.sellerId, seller_login: it.seller || "" });
+        return { ...res, text: res.ok ? (res.data.existing ? `Уже слежу за продавцом (#${res.data.id}).`
+          : `Наблюдение #${res.data.id}: пришлю новые вещи ${it.seller || "продавца"}.`) : "" };
+      }));
+    }
     if (s.known) buttons.push(h("a", { class: "muted", href: `${cfg.botUrl}/items/${id}`, target: "_blank",
                                        style: "align-self:center" }, "в радаре →"));
     body.replaceChildren(...lines, h("div", { class: "row" }, buttons), msg, aiBox);
@@ -395,6 +426,7 @@
     if (!cfg || !cfg.configured) return;      // не настроено — молчим, подсказка есть в попапе
     const type = pageType();
     if (type === "catalog") renderCatalog();
+    if (type === "member") renderMember();
     if (type === "item") {
       const id = location.pathname.match(/\/items\/(\d+)/)[1];
       setTimeout(() => { if (location.href === currentUrl) renderItem(id); }, 700);

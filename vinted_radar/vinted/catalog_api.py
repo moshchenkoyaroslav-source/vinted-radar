@@ -37,6 +37,9 @@ def parse_api_item(d: dict, base: str) -> Item | None:
         item.currency = cur
     item.brand = _first(d, "brand_title", "brand.title")
     item.size = _first(d, "size_title", "size.title")
+    for key in ("brand", "size"):           # в гардеробе — просто строки
+        if not getattr(item, key) and isinstance(d.get(key), str) and d[key].strip():
+            setattr(item, key, d[key].strip())
     item.condition = _first(d, "status", "condition")
     box = d.get("item_box") or {}
     second = box.get("second_line") if isinstance(box, dict) else None
@@ -52,6 +55,18 @@ def parse_api_item(d: dict, base: str) -> Item | None:
     ts = _first(photo, "high_resolution.timestamp") if isinstance(photo, dict) else None
     if isinstance(ts, (int, float)):
         item.extra["photo_ts"] = int(ts)
+    if not item.photo:   # гардероб продавца: список photos вместо photo
+        photos = d.get("photos")
+        if isinstance(photos, list) and photos:
+            main = next((p for p in photos if isinstance(p, dict) and p.get("is_main")), photos[0])
+            if isinstance(main, dict):
+                item.photo = main.get("full_size_url") or main.get("url")
+    if d.get("is_closed") is True:
+        item.extra["status"] = "sold"
+    elif d.get("is_reserved") is True:
+        item.extra["status"] = "reserved"
+    elif d.get("is_hidden") is True or d.get("is_draft") is True:
+        item.extra["status"] = "hidden"
     fav = _first(d, "favourite_count")
     item.favourites = fav if isinstance(fav, int) else None
     views = _first(d, "view_count")

@@ -1,0 +1,21 @@
+{
+  "name": "vinted-radar",
+  "short_name": "Радар",
+  "description": "Находки Vinted с Raspberry Pi",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0f1115",
+  "theme_color": "#16a085",
+  "lang": "ru",
+  "icons": [
+    {"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+    {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+    {"src": "/static/favicon.svg", "sizes": "any", "type": "image/svg+xml"}
+  ],
+  "shortcuts": [
+    {"name": "Находки", "url": "/feed"},
+    {"name": "Рынок", "url": "/market"},
+    {"name": "Наблюдения", "url": "/watches"}
+  ]
+}

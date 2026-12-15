@@ -136,7 +136,7 @@ class Poller:
         self.scorer.reset_cache()
         SYNONYMS.configure(self.s["synonyms"], self.s["use_synonyms"])
         try:
-            items = await self.client.search(w, 1)
+            items = await self._fetch(w, 1)
             res.source = self.client.last_source
             pages = 1
             max_pages = int(self.s["max_pages"])
@@ -145,7 +145,7 @@ class Poller:
                 if known:
                     break
                 pages += 1
-                more = await self.client.search(w, pages)
+                more = await self._fetch(w, pages)
                 if not more:
                     break
                 items += more
@@ -249,6 +249,11 @@ class Poller:
                     if self.ai is not None and self.ai.wants_auto(m):
                         self.ai.schedule_auto(m, self.notifier)
         return res
+
+    async def _fetch(self, w: Watch, page: int) -> list[Item]:
+        if w.seller_id:
+            return await self.client.seller_items(w.seller_id, w.seller_login, page)
+        return await self.client.search(w, page)
 
     # ------------------------------------------------------------ решение по объявлению
     async def _judge(self, w: Watch, it: Item, block, hidden, age, budget) -> tuple[Verdict, Score]:

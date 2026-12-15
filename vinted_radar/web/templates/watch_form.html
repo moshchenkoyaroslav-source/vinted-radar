@@ -10,6 +10,9 @@
 <form method="post" action="/watches/save" id="watch-form">
 <input type="hidden" name="id" value="{{ w.id or '' }}">
 <input type="hidden" name="source_url" value="{{ w.source_url }}">
+<input type="hidden" name="seller_id" value="{{ w.seller_id or '' }}">
+<input type="hidden" name="seller_login" value="{{ w.seller_login }}">
+{% if w.seller_id %}<div class="alert">👤 Наблюдение за продавцом <b>{{ w.seller_login or w.seller_id }}</b>: приходят все его новые вещи, которые проходят фильтры ниже (цена, размер, слова). Текст поиска можно не заполнять.</div>{% endif %}
 <div class="panel"><b>Что ищем</b>
   <div class="grid form">
     <div><label>Название</label><input name="name" value="{{ w.name if w.id else '' }}" placeholder="например: Carhartt куртки L"></div>

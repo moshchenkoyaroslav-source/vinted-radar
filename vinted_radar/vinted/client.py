@@ -54,6 +54,7 @@ class VintedClient:
         self.blocked_until = 0.0
         self.block_stage = 0
         self.api_bad_until = 0.0
+        self.wardrobe_bad_until = 0.0
         self.last_source = None
         self.requests_made = 0
         self.last_error: str | None = None
@@ -249,6 +250,42 @@ class VintedClient:
                     self.block_stage = max(0, self.block_stage - 1)
         items = await self.search_html(w, page)
         self.last_source = "html"
+        return items
+
+    async def seller_items(self, sid: int, login: str = "", page: int = 1) -> list[Item]:
+        """Вещи продавца, новые сверху: JSON гардероба, при сбое — HTML страницы продавца.
+
+        Отказ JSON (401/403/404) не считается блокировкой: просто 6 ч читаем HTML."""
+        items = None
+        if time.time() >= self.wardrobe_bad_until:
+            r = await self._send("GET", f"{self.www}/api/v2/wardrobe/{sid}/items",
+                                 {"page": page, "per_page": 20, "order": "newest_first"}, "www_api")
+            if r.status_code == 429:
+                self._check(r, "гардероб")         # RateLimited — общая пауза
+            if r.status_code == 200:
+                try:
+                    data = r.json()
+                    if isinstance(data, dict) and isinstance(data.get("items"), list):
+                        items = parse_api_response(data, self.www)
+                        self._on_success()
+                        self.last_source = "wardrobe"
+                except ValueError:
+                    items = None
+            if items is None:
+                log.info("гардероб %s через JSON недоступен (HTTP %s) — читаю страницу продавца",
+                         sid, r.status_code)
+                self.wardrobe_bad_until = time.time() + 6 * 3600
+        if items is None:
+            path = f"/member/{sid}" + (f"-{login}" if login else "")
+            r = await self._get(self.www + path, {"page": page} if page > 1 else None, "doc",
+                                "страница продавца")
+            items = parse_catalog_html(r.text, self.www)
+            self.last_source = "member"
+        items = [it for it in items if it.extra.get("status") not in ("sold", "reserved", "hidden")]
+        for it in items:
+            it.seller_id = it.seller_id or sid
+            it.seller_login = it.seller_login or login or None
+        items.sort(key=lambda i: -i.id)              # новые объявления — больший id
         return items
 
     # ------------------------------------------------------------- справочники

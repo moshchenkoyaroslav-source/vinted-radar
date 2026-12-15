@@ -40,6 +40,11 @@ def parse_vinted_url(url: str) -> tuple[Watch, str]:
     lists: dict[str, list[int]] = {}
 
     path = unquote_plus(u.path)
+    mm = re.match(r"^/member/(\d+)(?:-([^/?#]+))?", path)
+    if mm:   # страница продавца → следить за его новыми вещами
+        sw = Watch.for_seller(int(mm.group(1)), mm.group(2) or "")
+        sw.source_url = m.group(0)
+        return sw, domain
     pm = re.match(r"^/catalog/(\d+)", path)
     if pm:
         lists.setdefault("catalog_ids", []).append(int(pm.group(1)))

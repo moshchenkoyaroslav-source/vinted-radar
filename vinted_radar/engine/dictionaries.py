@@ -13,5 +13,6 @@ DAMAGE_TERMS = [
     "damaged", "broken", "hole", "holes", "stain", "stains", "stained", "ripped", "torn",
     "faded", "abime", "abimee", "trou", "trous", "tache", "taches", "dechire",
     "rotto", "rotta", "buco", "buchi", "macchia", "macchie", "roto", "agujero", "mancha",
-    "dziura", "plama", "uszkodzony", "uszkodzona", "kapot", "vlek",
+    "dziura", "plama", "uszkodzony", "uszkodzona", "kapot", "vlek", "vlekken", "scheur",
+    "scheuren", "gescheurd", "beschadigd",
 ]

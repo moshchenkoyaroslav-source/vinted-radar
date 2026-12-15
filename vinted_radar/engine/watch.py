@@ -42,6 +42,8 @@ class Watch:
     track_hot: bool = True
     source_url: str = ""
     note: str = ""
+    seller_id: int | None = None          # наблюдение за всеми новыми вещами продавца
+    seller_login: str = ""
 
     # ---------------------------------------------------------------- JSON
     def to_json(self) -> str:
@@ -96,6 +98,11 @@ class Watch:
                     setattr(self, name, float(str(v).replace(",", ".")))
                 except ValueError:
                     setattr(self, name, None)
+        try:
+            self.seller_id = int(self.seller_id) if self.seller_id not in ("", None) else None
+        except (TypeError, ValueError):
+            self.seller_id = None
+        self.seller_login = str(self.seller_login or "").strip()
         if self.seller_min_reviews in ("", None):
             self.seller_min_reviews = None
         else:
@@ -110,7 +117,15 @@ class Watch:
         self.name = (self.name or "").strip() or self.default_name()
         return self
 
+    @classmethod
+    def for_seller(cls, seller_id: int, login: str = "", interval_min: float = 30) -> "Watch":
+        """Все новые вещи конкретного продавца (без фильтра по возрасту и тексту)."""
+        return cls(seller_id=seller_id, seller_login=login or "", interval_min=interval_min,
+                   max_age_hours=None, skip_fakes=False).normalize()
+
     def default_name(self) -> str:
+        if self.seller_id:
+            return f"👤 {self.seller_login or self.seller_id}"
         parts = []
         if self.brand_names:
             parts.append(", ".join(self.brand_names))
@@ -122,7 +137,7 @@ class Watch:
         return " · ".join(parts) or "Поиск"
 
     def is_searchable(self) -> bool:
-        return bool(self.query or self.brand_ids or self.catalog_ids)
+        return bool(self.query or self.brand_ids or self.catalog_ids or self.seller_id)
 
     # ---------------------------------------------------------------- запросы
     def html_params(self, page: int = 1) -> list[tuple[str, str]]:
