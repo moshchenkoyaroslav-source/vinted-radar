@@ -95,3 +95,19 @@ def test_client_end_to_end():
             await c.close()
             await runner.cleanup()
     asyncio.new_event_loop().run_until_complete(go())
+
+
+def test_auto_falls_back_to_html_when_api_host_unreachable():
+    async def go():
+        state = {"home": 0, "catalog": 0, "api": 0}
+        runner, base = await start_server(state)
+        c = make_client(base)
+        c.api = "http://127.0.0.1:9"          # закрытый порт: как будто api.* заблокирован в сети
+        try:
+            items = await c.search(Watch(query="nike").normalize())
+            assert c.last_source == "html" and len(items) == 4
+            assert c.api_bad_until > time.time() + 3600 and c.blocked_until == 0
+        finally:
+            await c.close()
+            await runner.cleanup()
+    asyncio.new_event_loop().run_until_complete(go())

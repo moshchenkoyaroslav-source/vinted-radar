@@ -247,7 +247,8 @@ class VintedClient:
                 items = await self.search_api(w, page)
                 self.last_source = "api"
                 return items
-            except (ApiChanged, BadRequest, Blocked) as e:
+            except (ApiChanged, BadRequest, Blocked, NetworkError) as e:
+                # NetworkError: хост api.* недоступен (рабочая сеть, фильтр) — www обычно открыт
                 if mode == "api":
                     raise
                 log.info("JSON API не подошёл (%s), переключаюсь на HTML на 6 ч", e)
