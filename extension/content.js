@@ -363,11 +363,11 @@
       }));
     }
     const aiBox = h("div", {});
-    {   // AI-оценка: если ключ не задан, радар ответит, что настроить
+    if (s.ai) {   // AI-оценка — только если в радаре включена модель (локальная или Claude)
       const aiBtn = h("button", { class: "b" }, "🤖 AI-оценка");
       aiBtn.addEventListener("click", async () => {
         aiBtn.disabled = true;
-        aiBox.replaceChildren(h("div", { class: "ai muted" }, "Claude смотрит фото и описание… обычно 15–40 секунд."));
+        aiBox.replaceChildren(h("div", { class: "ai muted" }, "Модель смотрит фото и описание… локальная на Pi — до пары минут."));
         const res = await api("POST", "/api/ai", { id: it.id, title: it.title, url: it.url, brand: it.brand,
           price: it.price, total_price: it.total, photo: it.photo, seller: it.seller });
         aiBtn.disabled = false;

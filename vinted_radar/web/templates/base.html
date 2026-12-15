@@ -18,7 +18,7 @@
 <body>
 <header><nav class="nav">
   <a class="logo" href="/">📡 vinted-radar</a>
-  {% for key, label in [("dashboard","Главная"),("feed","Находки"),("watches","Наблюдения"),("tracked","Слежу"),("deals","Мои сделки"),("market","Рынок"),("stats","Статистика"),("blocklist","Блок-лист"),("settings","Настройки")] %}
+  {% for key, label in [("dashboard","Главная"),("feed","Находки"),("watches","Наблюдения"),("tracked","Слежу"),("deals","Мои сделки"),("market","Рынок"),("price","Цена"),("stats","Статистика"),("blocklist","Блок-лист"),("settings","Настройки")] %}
     <a class="tab {% if nav == key %}on{% endif %}" href="{{ '/' if key == 'dashboard' else '/' ~ key }}">{{ label }}</a>
   {% endfor %}
   <span class="right">

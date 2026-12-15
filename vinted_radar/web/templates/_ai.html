@@ -15,7 +15,7 @@
   {% if v.message_to_seller_de %}<b>✉️ Сообщение продавцу</b> <span class="muted">(отправляете сами)</span>
     <textarea class="copy" rows="4" readonly onclick="this.select()">{{ v.message_to_seller_de }}</textarea>
     <button type="button" class="sm" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.previousElementSibling.value);this.textContent='✓ Скопировано'">📋 Копировать</button>{% endif %}
-  <p class="muted">{{ review.model }} · ${{ '%.3f'|format(review.cost) }} · {{ review.created_at|ago }} назад</p>
+  <p class="muted">{{ review.model }}{% if review.cost %} · ${{ '%.3f'|format(review.cost) }}{% else %} · локально{% endif %} · {{ review.created_at|ago }} назад</p>
   {% endif %}
   {% if error %}<p class="err">🤖 {{ error }}</p>{% endif %}
   {% if problem %}<p class="muted">🤖 AI-оценка не настроена: {{ problem }}</p>
@@ -23,8 +23,8 @@
   <div class="row">
     <button hx-post="/items/{{ iid }}/ai{% if review %}?force=1{% endif %}" hx-target="#ai-box" hx-swap="outerHTML"
             hx-disabled-elt="this" hx-indicator="#ai-wait">🤖 {% if review %}Оценить заново{% else %}AI-оценка{% endif %}</button>
-    <span id="ai-wait" class="htmx-indicator muted">Claude смотрит фото и описание… 15–40 с</span>
-    <span class="muted">сегодня ${{ '%.2f'|format(spent) }} из ${{ budget }}</span>
+    <span id="ai-wait" class="htmx-indicator muted">модель смотрит фото и описание…</span>
+    {% if spent %}<span class="muted">сегодня ${{ '%.2f'|format(spent) }} из ${{ budget }}</span>{% endif %}
   </div>
   {% endif %}
 </div>

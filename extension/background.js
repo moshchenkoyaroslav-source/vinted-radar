@@ -32,7 +32,7 @@ async function api(method, path, body) {
   if (!cfg.botUrl) throw new Error("Не задан адрес радара — откройте настройки расширения");
   const url = cfg.botUrl.replace(/\/+$/, "") + path;
   const ctrl = new AbortController();
-  const slow = path.startsWith("/api/ai");          // AI-оценка думает до минуты
+  const slow = path.startsWith("/api/ai");          // AI-оценка: локальная модель на Pi — минуты
   const limit = slow ? 120000 : 20000;
   const timer = setTimeout(() => ctrl.abort(), limit);
   // пока ждём долгий ответ, не даём Chrome усыпить service worker

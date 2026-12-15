@@ -20,6 +20,10 @@ from starlette.middleware.sessions import SessionMiddleware
 from ..ai import CONFIDENCE, LEVELS, VERDICTS, AiError
 from ..config import DEFAULTS
 from ..engine.market import WEEKDAYS, brands_overview, cheapest_now, market_stats
+from ..engine.offer import offer_for
+from ..engine.trends import hot_keywords
+from ..engine.tuning import apply as tune_apply
+from ..engine.tuning import watch_report
 from ..engine.risk import scam_signals
 from ..engine.watch import DELIVER_MODES, Watch
 from ..health import problems
@@ -69,15 +73,22 @@ SETTING_LABELS = {
     "skip_relists": ("Не присылать перевыложенное повторно", "если уже присылал и продавец тот же"),
     "deep_check": ("Глубокая проверка", "off · steal · deals · all — читать страницу вещи: описание, фото, признаки мошенничества"),
     "deep_checks_per_hour": ("Глубоких проверок в час", "каждая — 1 запрос к Vinted"),
-    "ai_auto": ("AI-оценка автоматически", "off · steal · deals · all (нужен ANTHROPIC_API_KEY в .env)"),
-    "ai_model": ("Модель AI", "claude-opus-5-5 — точнее (≈ $0.05–0.10 за оценку); claude-sonnet-5-5 — вдвое дешевле; claude-haiku-5-5 — в 40 раз дешевле, но проще"),
-    "ai_effort": ("Глубина AI-анализа", "low — быстрее и дешевле; medium; high — тщательнее и дороже"),
-    "ai_daily_budget_usd": ("Лимит AI в день, $", "после лимита оценки до завтра не делаются"),
+    "ai_provider": ("Модель (необязательно)", "off — без модели; local — локальная через Ollama (бесплатно, без облака, см. README); claude — облачный Claude API"),
+    "ai_local_url": ("Адрес Ollama", "http://127.0.0.1:11434 — если Ollama на этом же Pi"),
+    "ai_local_model": ("Локальная модель", "любая модель Ollama, понимающая фото: gemma3:4b, qwen2.5vl:3b…"),
+    "ai_auto": ("AI-оценка автоматически", "off · steal · deals · all — на Pi с локальной моделью лучше off"),
+    "ai_model": ("Модель Claude", "только для ai_provider = claude"),
+    "ai_effort": ("Глубина Claude", "только для claude: low · medium · high"),
+    "ai_daily_budget_usd": ("Лимит Claude в день, $", "только для claude"),
     "weekly_report_day": ("Недельный отчёт: день", "0 — пн … 6 — вс, -1 — выключить"),
     "weekly_report_hour": ("Недельный отчёт: час", ""),
     "backup_to_telegram": ("Копия базы в Telegram раз в неделю", "на случай поломки карты памяти Pi"),
     "health_alerts": ("Тревоги о здоровье Pi", "перегрев, мало места на карте"),
     "seller_watch_interval_min": ("Опрос любимых продавцов, мин", ""),
+    "price_checks_per_hour": ("Проверок цены в час", "/price и фото вещи: каждая — 1 запрос к Vinted"),
+    "flip_markup_pct": ("Наценка при перепродаже, %", "для подсказки «выгодно брать до»"),
+    "photo_check": ("Сравнение фото", "off · deals · matched — те же фото у другого продавца = риск мошенничества"),
+    "photo_checks_per_hour": ("Сравнений фото в час", "каждое — загрузка одной картинки с CDN Vinted"),
 }
 
 
@@ -253,7 +264,9 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
         similar = db.q("""SELECT * FROM items WHERE brand=? COLLATE NOCASE AND id!=? AND
                           (size=? OR ? IS NULL) ORDER BY first_seen DESC LIMIT 8""",
                        (it["brand"], iid, it["size"], it["size"]))
+        offer, _ = offer_for(db, ctx.poller.scorer, iid)
         return page(request, "item.html", it=it, seller=seller, tracked=tracked, similar=similar,
+                    offer=offer, listing=ctx.ai.last_result("listing", iid),
                     **ai_ctx(iid),
                     hits=[(h, Watch.from_json(h["data"]).name if h["data"] else "") for h in hits],
                     price_chart=step_line(prices, unit=" €") if prices else "",
@@ -262,6 +275,7 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
     def ai_ctx(iid: int, review=None, error=None) -> dict:
         ai = ctx.ai
         return {"iid": iid, "review": review or ai.last_review(iid), "error": error,
+                "ai_on": ai.provider != "off",
                 "problem": ai.setup_problem(), "spent": ai.spent_today(),
                 "budget": f"{float(settings['ai_daily_budget_usd']):g}"}
 
@@ -272,6 +286,15 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
             return templates.TemplateResponse(request, "_ai.html", ai_ctx(iid, review=res))
         except AiError as e:
             return templates.TemplateResponse(request, "_ai.html", ai_ctx(iid, error=str(e)))
+
+    @app.post("/items/{iid}/listing", response_class=HTMLResponse)
+    async def item_listing(request: Request, iid: int, force: int = 0):
+        kw = {"iid": iid, "problem": ctx.ai.setup_problem()}
+        try:
+            kw["listing"] = await ctx.ai.listing(iid, force=bool(force))
+        except AiError as e:
+            kw["error"] = str(e)
+        return templates.TemplateResponse(request, "_listing.html", kw)
 
     @app.post("/items/{iid}/refresh", response_class=HTMLResponse)
     async def item_refresh(request: Request, iid: int):
@@ -333,12 +356,16 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
     @app.get("/watches", response_class=HTMLResponse)
     async def watches(request: Request):
         rows = []
+        tips = {}
         for r in db.watch_rows():
             w = Watch.from_json(r["data"], r["id"])
             med, n = ctx.poller.scorer.watch_median(r["id"])
             rows.append((r, w, med, n))
+            rep = watch_report(db, settings, r["id"], 7)
+            if rep and rep.suggestions:
+                tips[r["id"]] = rep
         ctx.poller.scorer.reset_cache()
-        return page(request, "watches.html", rows=rows)
+        return page(request, "watches.html", rows=rows, tips=tips)
 
     @app.get("/watches/new", response_class=HTMLResponse)
     async def watch_new(request: Request, url: str = "", q: str = ""):
@@ -416,6 +443,13 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
         elif action == "reseed":
             db.x("DELETE FROM watch_items WHERE watch_id=?", (wid,))
             db.x("UPDATE watches SET seeded=0, next_run_at=0, found=0 WHERE id=?", (wid,))
+        elif action == "tune":
+            f = await request.form()
+            try:
+                tune_apply(w, str(f.get("code", "")))
+                db.save_watch(w)
+            except ValueError:
+                pass
         elif action == "duplicate":
             w.id = None
             w.name = w.name + " (копия)"
@@ -531,7 +565,9 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
         days = max(1, min(days, 365))
         brand, size = brand.strip(), size.strip()
         overview = brands_overview(db, 7, 40)
-        kw: dict = dict(brand=brand, size=size, days=days, overview=overview, st=None)
+        hot, hot_base = hot_keywords(db, 14, brand=brand or None, limit=12)
+        kw: dict = dict(brand=brand, size=size, days=days, overview=overview, st=None, hot=hot,
+                        hot_base=hot_base)
         if brand:
             st = market_stats(db, settings, brand, size or None, days)
             kw["st"] = st
@@ -550,6 +586,67 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
             return {"brands": brands_overview(db, 7, 40)}
         return market_stats(db, settings, brand.strip(), size.strip() or None,
                             max(1, min(days, 365))).to_dict()
+
+    # ---------------------------------------------------------------- проверка цены
+    @app.get("/price", response_class=HTMLResponse)
+    async def price_page(request: Request, q: str = ""):
+        kw: dict = {"q": q, "pc": None, "error": None, "ident": None,
+                    "ai_problem": ctx.ai.setup_problem(), "left": ctx.prices.limit_left()}
+        if q.strip():
+            try:
+                kw["pc"] = await ctx.prices.check(q)
+            except (ValueError, VintedError) as e:
+                kw["error"] = str(e)
+        return page(request, "price.html", **kw)
+
+    @app.post("/price/photo", response_class=HTMLResponse)
+    async def price_photo(request: Request, photo: UploadFile = File(...), hint: str = Form("")):
+        from ..engine.pricecheck import SIZE_RE
+        kw: dict = {"q": "", "pc": None, "error": None, "ident": None,
+                    "ai_problem": ctx.ai.setup_problem(), "left": ctx.prices.limit_left()}
+        data = await photo.read()
+        if not data or len(data) > 15 * 2**20:
+            kw["error"] = "Нужна фотография до 15 МБ"
+            return page(request, "price.html", **kw)
+        data = _shrink(data)
+        try:
+            ident = await ctx.ai.identify([data], hint)
+            kw["ident"] = ident
+            v = ident["verdict"]
+            if v.get("is_item"):
+                size = v.get("size_on_label")
+                size = size if size and SIZE_RE.match(size.strip()) else None
+                kw["q"] = v["search_query"]
+                pc = await ctx.prices.check(v["search_query"], size=size)
+                if pc.n < 5 and v.get("broad_query"):
+                    pc2 = await ctx.prices.check(v["broad_query"], size=size)
+                    pc = pc2 if pc2.n > pc.n else pc
+                kw["pc"] = pc
+        except AiError as e:
+            kw["error"] = "AI: " + str(e)
+        except (ValueError, VintedError) as e:
+            kw["error"] = str(e)
+        return page(request, "price.html", **kw)
+
+    @app.post("/price/watch")
+    async def price_watch(q: str = Form(...), max_buy: float = Form(...), size: str = Form("")):
+        w = Watch(query=q, price_to=max_buy, size_labels=[size] if size else [],
+                  interval_min=float(settings["default_interval_min"])).normalize()
+        w = db.save_watch(w)
+        ctx.poller.wake.set()
+        return RedirectResponse(f"/watches/{w.id}/edit", status_code=303)
+
+    @app.get("/api/price")
+    async def api_price(q: str):
+        try:
+            return (await ctx.prices.check(q)).to_dict()
+        except (ValueError, VintedError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
+    @app.get("/api/hot")
+    async def api_hot(brand: str = "", days: int = 14):
+        items, base = hot_keywords(db, max(1, min(days, 60)), brand=brand.strip() or None)
+        return {"base_likes_day": base, "items": [h.to_dict() for h in items]}
 
     # ---------------------------------------------------------------- выгрузка CSV (Excel)
     def csv_response(name: str, header: list[str], rows) -> Response:
@@ -623,7 +720,9 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
     async def logs(request: Request):
         events = db.q("SELECT * FROM events ORDER BY id DESC LIMIT 200")
         failed = db.q("SELECT * FROM outbox WHERE status='failed' ORDER BY id DESC LIMIT 30")
-        return page(request, "logs.html", events=events, failed=failed)
+        from ..ops import LOGS
+        return page(request, "logs.html", events=events, failed=failed,
+                    lines=list(reversed(LOGS.tail(150))))
 
     # ---------------------------------------------------------------- настройки
     @app.get("/settings", response_class=HTMLResponse)
@@ -826,6 +925,7 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
     @app.post("/api/score")
     async def api_score(request: Request):
         """Оценка вещей для расширения: [{id, brand?, size?, price?}] → статус и выгодность."""
+        ai_on = ctx.ai.available
         body = await request.json()
         items = body.get("items", [])[:120]
         hidden = db.hidden_ids()
@@ -859,6 +959,7 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
                 "deal_pct": deal,
                 "tier": ("steal" if deal is not None and deal >= float(settings["steal_pct"]) else
                          "deal" if deal is not None and deal >= float(settings["deal_pct"]) else None),
+                "ai": ai_on,
             }
         return out
 
@@ -935,3 +1036,19 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
 def _version() -> str:
     from .. import __version__
     return __version__
+
+
+def _shrink(data: bytes, max_side: int = 1600) -> bytes:
+    """Фото с телефона бывают по 5–10 МБ: уменьшаем, чтобы не платить за лишние токены."""
+    try:
+        from PIL import Image, ImageOps
+        with Image.open(io.BytesIO(data)) as im:
+            if max(im.size) <= max_side and len(data) < 3 * 2**20:
+                return data
+            im = ImageOps.exif_transpose(im).convert("RGB")
+            im.thumbnail((max_side, max_side))
+            out = io.BytesIO()
+            im.save(out, "JPEG", quality=85)
+            return out.getvalue()
+    except Exception:  # noqa: BLE001 — без Pillow или не картинка: отдаём как есть
+        return data

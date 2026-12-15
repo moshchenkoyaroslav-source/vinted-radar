@@ -47,4 +47,12 @@
 <td>{% if b.trend_pct is not none %}<span class="{{ 'err' if b.trend_pct > 3 else 'ok' if b.trend_pct < -3 else 'muted' }}">{{ '%+.0f'|format(b.trend_pct) }}%</span>{% else %}<span class="muted">—</span>{% endif %}</td></tr>
 {% else %}<tr><td class="muted" colspan="4">Данных пока нет — радар накапливает цены из наблюдений.</td></tr>{% endfor %}</table></div>
 {% endif %}
+<div class="panel"><b>🔥 Что в спросе{% if brand %} · {{ brand }}{% endif %}</b> <span class="muted">· модели и слова из названий, которые быстрее набирают лайки (14 дней)</span>
+{% if hot %}<table><tr><th>Модель / слово</th><th>Объявл.</th><th>Медиана</th><th>♥ в сутки</th><th>Продано</th><th></th></tr>
+{% for h in hot %}<tr><td><b>{{ h.keyword }}</b>{% if h.brand and not brand %} <span class="muted">{{ h.brand }}</span>{% endif %}</td><td>{{ h.n }}</td><td>{{ h.price|money }}</td>
+<td>{{ h.likes_day }}{% if h.ratio >= 1.2 %} <span class="ok">×{{ h.ratio }}</span>{% endif %}</td><td>{{ h.sold or '' }}</td>
+<td><a class="btn sm" href="/price?q={{ (((h.brand ~ ' ') if h.brand and h.brand|lower not in h.keyword else '') ~ h.keyword)|urlencode }}">💶 цена</a></td></tr>{% endfor %}</table>
+<p class="muted">В среднем объявление набирает ♥ {{ hot_base }} в сутки.</p>
+{% else %}<p class="muted">Пока мало данных — нужны объявления, которые радар видел хотя бы 6 часов.</p>{% endif %}
+</div>
 {% endblock %}

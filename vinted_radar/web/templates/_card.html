@@ -15,6 +15,7 @@
     {% if 'cheaper' in r.flags %}<div class="meta ok">📉 подешевело</div>{% endif %}
     {% if 'relist' in r.flags %}<div class="meta">♻️ перевыложено</div>{% endif %}
     {% if 'risk' in r.flags %}<div class="meta err">⚠️ признаки мошенничества</div>{% endif %}
+    {% if 'photo_dupe' in r.flags %}<div class="meta err">🖼 те же фото у другого продавца</div>{% endif %}
     {% if 'reserved' in r.flags or r.status == 'reserved' %}<div class="meta">⏳ зарезервировано</div>{% endif %}
     {% if r.status == 'sold' %}<div class="meta">✅ продано</div>{% endif %}
     {% if 'damaged' in r.flags %}<div class="meta">⚠️ возможен дефект</div>{% endif %}

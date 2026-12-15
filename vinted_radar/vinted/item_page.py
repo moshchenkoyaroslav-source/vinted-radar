@@ -1,6 +1,7 @@
 """Страница отдельного объявления (HTML): лайки, просмотры, статус, цена."""
 from __future__ import annotations
 
+import html
 import re
 
 from ..util import parse_money
@@ -56,7 +57,27 @@ def parse_item_page(page: str) -> dict:
             photos.append(url)
     if photos:
         out["photos"] = photos[:8]
+    m = re.search(r'"brand_dto"\s*:\s*\{[^{}]*?"title"\s*:\s*"((?:[^"\\]|\\.)+)"', text)
+    if m:
+        out["brand"] = _unescape(m.group(1))
+    m = re.search(r'<meta property="og:title" content="([^"]*)"', page)
+    if m:
+        title = re.sub(r"\s*\|\s*Vinted\s*$", "", html.unescape(m.group(1))).strip()
+        sm = SIZE_SUFFIX.search(title)
+        if sm:
+            out["size"] = sm.group(1).strip()
+            title = title[:sm.start()].strip()
+        if title:
+            out["title"] = title
+    m = re.search(r'<meta property="og:image" content="([^"]+)"', page)
+    if m and m.group(1).startswith("https://"):
+        out["photo"] = html.unescape(m.group(1))
     return out
+
+
+# «Carhartt Detroit Jacket - Größe L» — размер в заголовке страницы на разных языках
+SIZE_SUFFIX = re.compile(r"\s+-\s+(?:Größe|Grösse|Taglia|Taille|Size|Rozmiar|Maat|Talla|Velikost|"
+                         r"Tamanho|Méret|Storlek|Størrelse|Koko)\s+(.{1,20})$", re.I)
 
 
 PHOTO_RE = re.compile(r'https://images\d*\.vinted\.net/t/[^"\s\\<>]+?/(?:f800|full_size|f1200)/[^"\s\\<>]+')

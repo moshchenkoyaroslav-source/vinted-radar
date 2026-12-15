@@ -58,6 +58,8 @@ class Poller:
         self.last_probe_at = 0.0
         self.deep_times: list[float] = []    # когда читали страницы вещей (лимит в час)
         self.ai = None                         # AiAdvisor — автоматическая AI-оценка лучших находок
+        from .photohash import PhotoChecker
+        self.photos = PhotoChecker(db, client, settings)
 
     # ------------------------------------------------------------ расписание
     def _next_run(self, w: Watch) -> float:
@@ -242,6 +244,7 @@ class Poller:
         if not dry_run:
             for m in res.matched:
                 await self._deep_check(m)
+                await self._photo_check(m)
             self._done(w, res, ok=True)
             if self.notifier and w.deliver != "off":
                 for m in reversed(res.matched):  # старые сначала, свежие последними
@@ -398,6 +401,18 @@ class Poller:
         if m.watch.id:
             self.db.x("UPDATE watch_items SET flags=? WHERE watch_id=? AND item_id=?",
                       (json.dumps(m.flags), m.watch.id, it.id))
+
+    async def _photo_check(self, m: Match) -> None:
+        """То же фото у другого продавца → предупреждение; у того же → перевыложено."""
+        before = list(m.flags)
+        try:
+            await self.photos.check(m, self.client)
+        except Exception:  # noqa: BLE001 — необязательная проверка не должна мешать
+            log.exception("сравнение фото %s", m.item.id)
+            return
+        if m.flags != before and m.watch.id:
+            self.db.x("UPDATE watch_items SET flags=? WHERE watch_id=? AND item_id=?",
+                      (json.dumps(m.flags), m.watch.id, m.item.id))
 
     def _done(self, w: Watch, res: RunResult, ok: bool) -> None:
         if not w.id:

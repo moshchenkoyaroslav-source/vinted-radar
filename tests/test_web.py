@@ -36,6 +36,7 @@ def ctx(tmp_path):
     app.client = fake
     app.poller.client = fake
     app.ai.vinted = fake
+    app.prices.client = fake
     app.settings.set("quiet_hours", "")
     yield app
     app.db.close()
@@ -291,6 +292,10 @@ def test_ai_on_item_page_and_api(ctx, web, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     seed(ctx)
+    r = web.get("/items/1004")                  # по умолчанию модели нет — блока AI нет
+    assert r.status_code == 200 and "AI-оценка" not in r.text
+    assert web.post("/api/score", json={"items": [{"id": 1004}]}).json()["1004"]["ai"] is False
+    ctx.settings.set("ai_provider", "claude")
     r = web.get("/items/1004")
     assert r.status_code == 200 and "AI-оценка не настроена" in r.text
     assert web.post("/items/1004/ai").status_code == 200
@@ -309,3 +314,15 @@ def test_ai_on_item_page_and_api(ctx, web, monkeypatch):
     assert ctx.db.item(777)["source"] == "extension"
     assert len(fake.calls) == 2
     assert web.get("/api/health").json()["ai"] is True
+    assert web.post("/api/score", json={"items": [{"id": 1004}]}).json()["1004"]["ai"] is True
+
+
+def test_listing_without_model_on_item_page(ctx, web):
+    seed(ctx)
+    r = web.get("/items/1004")
+    assert "📝 Объявление для перепродажи" in r.text and "без модели" in r.text
+    r = web.post("/items/1004/listing")
+    assert r.status_code == 200
+    assert "Carhartt Jacket Gr. L" in r.text and "Größe: L" in r.text and "Написать заново" in r.text
+    assert web.post("/items/99999/listing").status_code == 200       # нет вещи — сообщение, не 500
+    assert "нет в базе" in web.post("/items/99999/listing").text

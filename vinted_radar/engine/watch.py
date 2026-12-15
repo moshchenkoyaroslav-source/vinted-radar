@@ -5,6 +5,7 @@ import json
 from dataclasses import asdict, dataclass, field, fields
 
 DELIVER_MODES = ("instant", "silent", "digest", "off")
+ORDERS = ("newest_first", "relevance", "price_low_to_high", "price_high_to_low")
 
 
 @dataclass
@@ -44,6 +45,7 @@ class Watch:
     note: str = ""
     seller_id: int | None = None          # наблюдение за всеми новыми вещами продавца
     seller_login: str = ""
+    order: str = "newest_first"           # relevance — для разовой проверки цены
 
     # ---------------------------------------------------------------- JSON
     def to_json(self) -> str:
@@ -113,6 +115,8 @@ class Watch:
             self.interval_min = 5.0
         if self.deliver not in DELIVER_MODES:
             self.deliver = "instant"
+        if self.order not in ORDERS:
+            self.order = "newest_first"
         self.query = (self.query or "").strip()
         self.name = (self.name or "").strip() or self.default_name()
         return self
@@ -154,7 +158,7 @@ class Watch:
             p.append(("price_to", f"{self.price_to:g}"))
         if self.price_from is not None or self.price_to is not None:
             p.append(("currency", "EUR"))
-        p.append(("order", "newest_first"))
+        p.append(("order", self.order or "newest_first"))
         if page > 1:
             p.append(("page", str(page)))
         return p
@@ -174,7 +178,7 @@ class Watch:
             p.append(("price_to", f"{self.price_to:.2f}"))
         if self.price_from is not None or self.price_to is not None:
             p.append(("currency", "EUR"))
-        p.append(("order", "newest_first"))
+        p.append(("order", self.order or "newest_first"))
         p.append(("per_page", "96"))
         if page > 1:
             p.append(("page", str(page)))

@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Сколько стоит на Vinted?</h1>
+<div class="split">
+<div>
+<form class="panel row" method="get" action="/price">
+  <input name="q" value="{{ q }}" placeholder="бренд модель размер — например: carhartt detroit jacket L" style="flex:1" autofocus>
+  <button class="primary">🔎 Проверить</button>
+</form>
+<form class="panel" method="post" action="/price/photo" enctype="multipart/form-data">
+  <b>📸 По фото</b> <span class="muted">· снимите вещь (и бирку) — модель узнает, что это, и проверит цены</span>
+  {% if ai_problem %}<p class="muted">Работает только с локальной моделью (README → «Локальная модель»). Без неё — поиск по тексту выше.</p>{% else %}
+  <div class="row" style="margin-top:8px">
+    <input type="file" name="photo" accept="image/*" capture="environment" required>
+    <input name="hint" placeholder="подсказка, например «размер M»" style="flex:1">
+    <button>📸 Узнать</button>
+  </div>{% endif %}
+</form>
+<p class="hint">Каждая проверка — один запрос к Vinted; осталось в этом часе: {{ left }}. Одинаковые запросы 10 минут берутся из памяти.</p>
+{% if error %}<div class="alert bad">⚠️ {{ error }}</div>{% endif %}
+
+{% if ident %}{% set v = ident.verdict %}
+<div class="panel ai-box">
+  <b>📸 {{ v.summary }}</b>
+  <p>{{ [v.brand, v.model, v.category_ru]|select|join(' · ') }} <span class="muted">· уверенность {{ CONFIDENCE.get(v.confidence, v.confidence) }}</span>
+  {% if v.size_on_label %}<br>Размер на ярлыке: {{ v.size_on_label }}{% endif %}</p>
+  {% if v.details %}<p class="muted">{{ v.details|join('; ') }}</p>{% endif %}
+  {% if v.condition_notes %}<p><b>Состояние:</b> {{ v.condition_notes|join('; ') }}</p>{% endif %}
+  {% if v.authenticity_checks %}<b>🔍 Проверьте на месте</b><ul>{% for x in v.authenticity_checks %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+  {% if v.estimated_resale_eur and not (pc and pc.n) %}<p>🤖 Оценка AI: перепродать ≈ <b>{{ v.estimated_resale_eur|money }}</b></p>{% endif %}
+  <p class="muted">{{ ident.model }} · ${{ '%.3f'|format(ident.cost) }}</p>
+</div>
+{% endif %}
+
+{% if pc %}
+<div class="panel">
+  <b>💶 «{{ pc.query }}»{% if pc.size and not pc.size_ignored %} · {{ pc.size }}{% endif %}</b>
+  {% if pc.n %}
+  <div class="tiles">
+    <div class="tile"><span class="muted">Медиана</span><b>{{ pc.median|money }}</b></div>
+    <div class="tile"><span class="muted">Обычно</span><b>{{ pc.q1|money }} – {{ pc.q3|money }}</b></div>
+    <div class="tile"><span class="muted">Реально продать</span><b>{{ pc.realistic|money }}</b></div>
+    <div class="tile"><span class="muted">Брать до (наценка {{ pc.markup_pct|num }} %)</span><b class="ok">{{ pc.max_buy|money }}</b></div>
+  </div>
+  <p class="muted">{{ pc.n }} похожих объявлений из {{ pc.found }}{% if pc.size_ignored %}; с размером {{ pc.size }} мало — считал по всем размерам{% endif %}.
+    {% if pc.median_total and pc.median_total != pc.median %}Покупатель платит с защитой ≈ {{ pc.median_total|money }}.{% endif %}
+    {% if pc.sold_median %}Продано (видел радар): {{ pc.sold_n }}, медиана {{ pc.sold_median|money }}{% if pc.sold_hours %}, уходит за ~{{ pc.sold_hours|hours }}{% endif %}.{% endif %}</p>
+  {% if pc.conditions|length > 1 %}<table><tr><th>Состояние</th><th>Объявл.</th><th>Медиана</th></tr>
+    {% for c, n, m in pc.conditions %}<tr><td>{{ c }}</td><td>{{ n }}</td><td>{{ m|money }}</td></tr>{% endfor %}</table>{% endif %}
+  <div class="row" style="margin-top:8px">
+    <form method="post" action="/price/watch" class="row" style="margin:0">
+      <input type="hidden" name="q" value="{{ pc.query }}"><input type="hidden" name="max_buy" value="{{ pc.max_buy }}">
+      <input type="hidden" name="size" value="{{ pc.size if pc.size and not pc.size_ignored else '' }}">
+      <button class="primary">➕ Следить: до {{ pc.max_buy|money }}</button></form>
+    <a class="btn" href="{{ pc.url }}" target="_blank" rel="noreferrer">🔎 Все на Vinted</a>
+    <a class="btn" href="/market?brand={{ (pc.brands[0][0] if pc.brands else pc.query)|urlencode }}">📊 Рынок бренда</a>
+  </div>
+  <p class="hint">Это цены предложений, а не продаж: дешёвые уходят первыми, поэтому «реально продать» — между нижней четвертью и медианой.</p>
+  {% else %}<p class="muted">Ничего похожего не нашлось — попробуйте короче или по-английски/по-немецки.</p>{% endif %}
+</div>
+{% endif %}
+</div>
+<div>
+{% if pc and pc.cheapest %}
+<div class="panel"><b>Самые дешёвые сейчас</b>
+  {% for c in pc.cheapest %}
+  <div class="row" style="margin:8px 0;align-items:flex-start">
+    {% if c.photo %}<img src="{{ c.photo }}" alt="" style="width:64px;height:86px;object-fit:cover;border-radius:6px" loading="lazy">{% endif %}
+    <div><a href="{{ c.url }}" target="_blank" rel="noreferrer">{{ c.title }}</a><br>
+      <b>{{ c.price|money }}</b> <span class="muted">{{ [c.size, c.condition]|select|join(' · ') }}{% if c.likes is not none %} · ♥ {{ c.likes }}{% endif %}</span><br>
+      <a class="muted" href="/items/{{ c.id }}">в радаре →</a></div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+</div>
+</div>
+{% endblock %}

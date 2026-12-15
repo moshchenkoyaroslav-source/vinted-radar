@@ -269,7 +269,15 @@ def weekly_report_text(db, settings, ai_spent: float | None = None) -> str:
                      + (f", прибыль {fmt_money(profit)}" if sold else ""))
     if ai_spent:
         lines.append(f"🤖 AI-оценки: ${ai_spent:.2f} за неделю")
-    lines.append("\nПодробнее: /market · веб-интерфейс → Рынок")
+    from .trends import hot_keywords
+    hot, _ = hot_keywords(db, 7, limit=3)
+    if hot:
+        lines.append("\n<b>🔥 В спросе</b> (лайков в сутки)")
+        for h in hot:
+            lines.append(f"• {escape(h.keyword)}" + (f" ({escape(h.brand)})" if h.brand and
+                                                     h.brand.lower() not in h.keyword else "")
+                         + f" — ♥ {h.likes_day:g}, {h.n} шт.")
+    lines.append("\nПодробнее: /market · /hot · веб-интерфейс → Рынок")
     return "\n".join(lines)
 
 

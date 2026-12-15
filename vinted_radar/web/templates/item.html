@@ -22,7 +22,8 @@
     </div>
     {% set risks = it.risk|jsonload %}
     {% if risks %}<div class="alert bad">⚠️ <b>Осторожно:</b> {{ risks|join('; ') }}</div>{% endif %}
-    {% include "_ai.html" %}
+    {% if ai_on or review %}{% include "_ai.html" %}{% endif %}
+    {% include "_offer.html" %}
     {% if it.description %}<details class="panel" open><summary><b>Описание</b> <span class="muted">· со страницы {{ it.checked_at|ago }} назад</span></summary>
       <div class="desc">{{ it.description }}</div></details>
     {% elif not it.checked_at %}<p class="hint">Описание и все фото появятся после «🔄 Обновить с Vinted» (или автоматически для лучших находок).</p>{% endif %}
@@ -32,6 +33,7 @@
     </div></div>{% endif %}
     {% if price_chart %}<div class="panel"><b>История цены</b>{{ price_chart|safe }}</div>{% endif %}
     {% if likes_chart %}<div class="panel"><b>Лайки</b>{{ likes_chart|safe }}</div>{% endif %}
+    {% with iid=it.id, problem=problem, error=None %}{% include "_listing.html" %}{% endwith %}
     <div class="panel"><b>В каких наблюдениях</b>
       <table>{% for h, name in hits %}<tr><td>#{{ h.watch_id }} {{ name }}</td><td>{{ {'matched':'✅ подошло','rejected':'✖ отсеяно','seeded':'· было до запуска'}.get(h.state) }}</td>
       <td class="muted">{{ h.reason or '' }}{% if h.deal_pct is not none %} · {% if h.deal_pct >= 0 %}на {{ h.deal_pct|round|int }}% ниже{% else %}на {{ (-h.deal_pct)|round|int }}% выше{% endif %} рынка ({{ h.median|money }}){% endif %}</td></tr>{% endfor %}</table>

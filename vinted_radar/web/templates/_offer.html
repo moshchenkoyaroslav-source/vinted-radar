@@ -1,0 +1,13 @@
+{% if offer %}
+<div class="panel">
+  <b>💬 Торг</b>
+  {% if offer.message_de %}
+  <p>Предложите <b>{{ offer.offer|money }}</b> (−{{ offer.discount }} %) кнопкой «Preis vorschlagen».
+    <span class="muted">Почему: {{ offer.reasons|join('; ') }}</span></p>
+  <textarea class="copy" rows="3" readonly onclick="this.select()">{{ offer.message_de }}</textarea>
+  <button type="button" class="sm" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.previousElementSibling.value);this.textContent='✓ Скопировано'">📋 Копировать</button>
+  {% else %}
+  <p>{{ offer.advice }} <span class="muted">({{ offer.reasons|join('; ') }})</span></p>
+  {% endif %}
+</div>
+{% endif %}

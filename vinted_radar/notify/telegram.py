@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import socket
 from html import escape
 
@@ -34,11 +35,13 @@ COMMANDS = [
     ("list", "Мои наблюдения"), ("add", "Новое наблюдение"), ("status", "Состояние бота"),
     ("deals", "Лучшие находки за сутки"), ("stats", "Статистика"),
     ("market", "Рынок: цены и тренды брендов"), ("report", "Отчёт за неделю"),
+    ("price", "Сколько стоит на Vinted"), ("hot", "Что сейчас в спросе"),
+    ("sell", "Текст объявления для перепродажи"), ("tune", "Подсказки по наблюдениям"),
     ("backup", "Копия базы в чат"),
     ("tracked", "Вещи, за которыми слежу"), ("block", "Блок-лист"),
     ("quiet", "Тихие часы"), ("pause", "Пауза"), ("resume", "Продолжить"),
-    ("settings", "Настройки"), ("web", "Веб-интерфейс"), ("ai", "AI-оценка: статус и расходы"),
-    ("help", "Справка"),
+    ("settings", "Настройки"), ("web", "Веб-интерфейс"), ("ai", "Локальная модель (необязательно)"),
+    ("logs", "Журнал работы"), ("update", "Обновить бота"), ("help", "Справка"),
 ]
 HELP = """<b>vinted-radar</b> — слежу за Vinted и присылаю находки.
 
@@ -48,11 +51,17 @@ HELP = """<b>vinted-radar</b> — слежу за Vinted и присылаю н�
 /pause N|all, /resume N|all — пауза и продолжение
 /check N — проверить наблюдение сейчас (без отправки)
 
+<b>Цены и перепродажа</b>
+/price carhartt detroit jacket L — сколько стоит на Vinted и до какой цены брать
+📸 Фото вещи (можно с биркой) — узнаю, что это, и проверю цены (если подключена локальная модель)
+/sell ссылка — текст объявления на немецком и цена · /hot — что сейчас в спросе
+Кнопка «💬 Торг» под карточкой — какую цену предложить продавцу
+
 <b>Находки</b>
 /deals — лучшие за сутки · /stats — статистика
 /market — цены и тренды брендов · /market Carhartt L — подробно · /report — отчёт за неделю
 /tracked — вещи, за которыми слежу (кнопка ⭐ под карточкой)
-/ai — AI-оценка: настройка и расходы (кнопка 🤖 под карточкой)
+/ai — локальная модель (необязательно): статус и настройка
 
 <b>Фильтры</b>
 /block — блок-лист · /block word СЛОВО · /block seller ЛОГИН · /block brand БРЕНД
@@ -63,7 +72,10 @@ HELP = """<b>vinted-radar</b> — слежу за Vinted и присылаю н�
 /mode N instant|silent|digest|off — как присылать по наблюдению N
 /settings — основные настройки · /web — адрес веб-интерфейса
 /status — состояние, ошибки, защита Vinted, здоровье Pi
+/tune — подсказки: где слишком много или мало находок, кнопка «применить»
 /backup — прислать копию базы (раз в неделю приходит сама)
+/logs — последние строки журнала · /logs err — только ошибки
+/update — обновить бота с GitHub и перезапустить
 
 Подсказка: просто пришлите ссылку поиска Vinted — я предложу создать наблюдение."""
 
@@ -148,7 +160,9 @@ class TelegramService:
             kb.button(text="🤖 AI-оценка", callback_data=f"ai:{it.id}")
         if it.seller_id and not (watch_id and self._is_seller_watch(watch_id)):
             kb.button(text="👤 Все вещи продавца", callback_data=f"sw:{it.id}")
-        kb.adjust(1, 2, 2, 2)
+        if it.price:
+            kb.button(text="💬 Торг", callback_data=f"of:{it.id}")
+        kb.adjust(1, 2, 2, 2, 2)
         return kb.as_markup()
 
     def _is_seller_watch(self, wid: int) -> bool:
@@ -467,9 +481,15 @@ class TelegramService:
                 "Первый проход «тихий»: запомню текущие объявления и дальше буду присылать только новые.")
 
         # ------------------------------------------------------------ ссылка без команды
-        @r.message(F.text.func(is_vinted_url))
+        @r.message(F.text.func(lambda t: is_vinted_url(t) and not t.lstrip().startswith("/")))
         async def url_message(msg: Message, state: FSMContext):
             if not self._allowed(msg.chat.id):
+                return
+            if re.search(r"/items/\d+", msg.text) and "/catalog" not in msg.text:
+                link = escape(msg.text.split()[0][:200])
+                await msg.answer("Это ссылка на вещь, а не на поиск. Что можно сделать:\n"
+                                 f"• <code>/sell {link}</code> — объявление для перепродажи\n"
+                                 "• следить за поиском — пришлите ссылку страницы поиска с фильтрами")
                 return
             await self._add_from_text(msg, state, msg.text)
 
@@ -666,7 +686,9 @@ class TelegramService:
                 f"daily_summary_hour = {s['daily_summary_hour']}\n"
                 f"hot_likes_per_hour = {s['hot_likes_per_hour']}\n"
                 f"source = {s['source']} · max_pages = {s['max_pages']}\n"
-                f"show_photo = {s['show_photo']}\n\nОстальное — в веб-интерфейсе (/web).")
+                f"show_photo = {s['show_photo']}\n"
+                f"ai_provider = {s['ai_provider']} (off · local · claude)\n\n"
+                "Остальное — в веб-интерфейсе (/web).")
 
         @r.message(Command("web"))
         async def web(msg: Message):
@@ -782,21 +804,30 @@ class TelegramService:
                 return
             await msg.answer(self._ai_status_text())
 
+        from .tg_extras import register_extras
+        register_extras(self)
+
     # ================================================================ помощники
     def _ai_status_text(self) -> str:
         ai = self.app.ai
         s = self.app.settings
         problem = ai.setup_problem()
-        lines = ["<b>🤖 AI-оценка</b>"]
+        lines = ["<b>🤖 AI (необязательно)</b>"]
         if problem:
-            lines.append("Не настроено: " + escape(problem))
+            lines.append(escape(problem))
+            lines.append("Без модели работает всё остальное: цены (/price), торг, объявление по "
+                         "шаблону (/sell), подсказки (/tune), «что в спросе» (/hot).")
+            return "\n".join(lines)
+        if ai.is_local:
+            lines.append(f"Локальная модель: {escape(str(s['ai_local_model']))} · "
+                         f"{escape(str(s['ai_local_url']))}")
+            lines.append("Бесплатно и без облака; на Raspberry Pi ответ — 1–3 минуты.")
         else:
-            lines.append(f"Модель: {escape(str(s['ai_model']))} · глубина {escape(str(s['ai_effort']))}")
+            lines.append(f"Claude: {escape(str(s['ai_model']))} · глубина {escape(str(s['ai_effort']))}")
             lines.append(f"Сегодня потрачено ${ai.spent_today():.2f} из ${float(s['ai_daily_budget_usd']):g}")
-            lines.append(f"Автоматически: {escape(str(s['ai_auto']))} "
-                         "(/settings ai_auto off|steal|deals)")
-        lines.append("Нажмите «🤖 AI-оценка» под карточкой — проверю оригинальность и состояние "
-                     "по фото, оценю цену и напишу сообщение продавцу на немецком.")
+        lines.append(f"Автоматически: {escape(str(s['ai_auto']))} (/settings ai_auto off|steal|deals)")
+        lines.append("Кнопка «🤖 AI-оценка» под карточкой, фото вещи боту — узнаю, что это.")
+        lines.append("Выключить: /settings ai_provider off")
         return "\n".join(lines)
 
     async def _ai_reply(self, cb: CallbackQuery, iid: int) -> None:
@@ -809,7 +840,8 @@ class TelegramService:
                 await cb.answer("AI не настроен", show_alert=False)
                 await cb.message.reply("🤖 AI не настроен: " + escape(problem))
                 return
-            await cb.answer("🤖 Смотрю фото и описание… обычно 15–40 секунд")
+            await cb.answer("🤖 Локальная модель думает… 1–3 минуты" if ai.is_local
+                            else "🤖 Смотрю фото и описание… обычно 15–40 секунд")
         else:
             await cb.answer()
         try:

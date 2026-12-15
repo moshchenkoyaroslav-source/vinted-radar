@@ -36,8 +36,12 @@ class App:
         from .ai import AiAdvisor
         self.ai = AiAdvisor(self.db, s, vinted=self.client, scorer=self.poller.scorer)
         self.poller.ai = self.ai
+        from .engine.pricecheck import PriceChecker
+        self.prices = PriceChecker(self.db, self.client, s)
         self.notifier.weekly_hooks.append(self.weekly_backup)
         self.started_at = now()
+        self.restart_requested = False
+        self._stop: asyncio.Event | None = None
         self._tasks: list[asyncio.Task] = []
         self._web_server = None
         if self.env.telegram_chat_id:
@@ -47,8 +51,14 @@ class App:
                 log.warning("TELEGRAM_CHAT_ID должен быть числом")
 
     # ------------------------------------------------------------ запуск
+    def request_restart(self, delay: float = 2.0) -> None:
+        """Остановиться и запустить себя заново (после /update). delay — чтобы ушёл ответ в Telegram."""
+        self.restart_requested = True
+        loop = asyncio.get_running_loop()
+        loop.call_later(delay, lambda: self._stop.set() if self._stop else None)
+
     async def run(self, web: bool = True) -> None:
-        stop = asyncio.Event()
+        stop = self._stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             try:
@@ -67,7 +77,10 @@ class App:
         if web:
             self._tasks.append(asyncio.create_task(self.serve_web(), name="web"))
         if self.telegram and self.db.chats():
-            await self.notifier.text("✅ vinted-radar запущен. /status — состояние.")
+            from .ops import git_version
+            ver = git_version()
+            await self.notifier.text("✅ vinted-radar запущен" + (f" (версия {ver})" if ver else "")
+                                     + ". /status — состояние.")
         waiter = asyncio.create_task(stop.wait())
         done, _ = await asyncio.wait([waiter, *self._tasks], return_when=asyncio.FIRST_COMPLETED)
         for t in done:
@@ -264,3 +277,5 @@ def setup_logging(level: str = "INFO") -> None:
     logging.getLogger("aiogram").setLevel(logging.WARNING)
     logging.getLogger("aiogram.event").setLevel(logging.WARNING)
     logging.Formatter.converter = time.localtime
+    from .ops import install_log_buffer
+    install_log_buffer()

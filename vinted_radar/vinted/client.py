@@ -54,6 +54,7 @@ class VintedClient:
         self.blocked_until = 0.0
         self.block_stage = 0
         self.api_bad_until = 0.0
+        self._last_img = 0.0
         self.wardrobe_bad_until = 0.0
         self.last_source = None
         self.requests_made = 0
@@ -311,6 +312,27 @@ class VintedClient:
             return {"status": "deleted"}
         info = parse_item_page(r.text)
         return info
+
+    async def fetch_image(self, url: str, max_bytes: int = 4_000_000) -> bytes:
+        """Картинка с CDN Vinted (images*.vinted.net) — для сравнения фото.
+        Отдельная мягкая пауза: CDN не тот же сайт, общий лимит запросов не тратим."""
+        if not url.startswith("https://") or ".vinted." not in url.split("/")[2]:
+            raise BadRequest("не картинка Vinted")
+        s = await self._session()
+        wait = self._last_img + 0.7 - time.time()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        self._last_img = time.time()
+        try:
+            r = await s.get(url, headers={"Accept": "image/avif,image/webp,image/*,*/*;q=0.8",
+                                          "Referer": self.www + "/",
+                                          "Sec-Fetch-Dest": "image", "Sec-Fetch-Mode": "no-cors",
+                                          "Sec-Fetch-Site": "cross-site"}, timeout=20)
+        except RequestException as e:
+            raise NetworkError(str(e)[:200]) from e
+        if r.status_code != 200:
+            raise NetworkError(f"картинка: HTTP {r.status_code}")
+        return r.content[:max_bytes]
 
     async def facets(self, code: str) -> list[dict]:
         r = await self._get(self.api + "/svc-filters/filters/facets", {"filter_code": code}, "api",

@@ -106,6 +106,15 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX ai_item ON ai_reviews(item_id, created_at);
     """,
+    # 3 — разные виды AI-запросов (оценка, фото, объявление), отпечатки фото
+    """
+    ALTER TABLE ai_reviews ADD COLUMN kind TEXT NOT NULL DEFAULT 'review';
+    CREATE TABLE photo_hashes (
+        item_id INTEGER PRIMARY KEY, hash INTEGER NOT NULL, seller_id INTEGER,
+        seller_login TEXT, created_at REAL
+    );
+    CREATE INDEX ph_created ON photo_hashes(created_at);
+    """,
 ]
 
 
@@ -417,6 +426,7 @@ class Database:
                       AND id NOT IN (SELECT item_id FROM watch_items)""", (cutoff,))
             self.x("DELETE FROM price_points WHERE item_id NOT IN (SELECT id FROM items)")
             self.x("DELETE FROM like_points WHERE item_id NOT IN (SELECT id FROM items)")
+            self.x("DELETE FROM photo_hashes WHERE created_at < ?", (cutoff,))
 
 
 def apply_seller(it: Item, s) -> None:

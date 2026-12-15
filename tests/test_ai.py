@@ -48,6 +48,7 @@ def reply(verdict, stop="end_turn", model="claude-opus-5-5", tin=10_000, tout=2_
 
 def make(db, fake=None, **settings):
     s, client, sender, notifier, poller, w = setup(db)
+    s.set("ai_provider", "claude")
     for k, v in settings.items():
         s.set(k, v)
     fake = fake or FakeAnthropic()
@@ -167,6 +168,9 @@ def test_not_configured(db, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     ai = AiAdvisor(db, s)
+    assert ai.provider == "off"                  # по умолчанию модель выключена
+    assert "локальную" in ai.setup_problem() and not ai.available
+    s.set("ai_provider", "claude")               # облако без ключа — тоже не настроено
     assert ai.setup_problem() and not ai.available
     add_item(db)
     with pytest.raises(AiError, match="не настроен"):

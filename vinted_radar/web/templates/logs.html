@@ -10,4 +10,7 @@
 {% for e in events %}<tr class="lvl-{{ e.level }}"><td class="muted" style="white-space:nowrap">{{ e.ts|dt }}</td><td>{{ {'error':'⛔','warning':'⚠️','info':'ℹ️'}.get(e.level, e.level) }}</td><td class="muted">{{ e.source }}</td><td>{{ e.message }}</td></tr>
 {% else %}<tr><td class="muted">Пусто.</td></tr>{% endfor %}
 </table></div>
+{% if lines %}<details class="panel"><summary><b>Технический журнал</b> <span class="muted">· последние строки с запуска (в Telegram: /logs)</span></summary>
+<pre class="log">{% for l in lines %}{{ l }}
+{% endfor %}</pre></details>{% endif %}
 {% endblock %}

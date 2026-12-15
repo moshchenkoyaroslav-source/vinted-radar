@@ -1,0 +1,27 @@
+{# Объявление для перепродажи на странице вещи; заменяется целиком через htmx #}
+<div class="panel ai-box" id="listing-box">
+  <b>📝 Объявление для перепродажи</b> <span class="muted">· текст на немецком и цена для Vinted</span>
+  {% if listing %}{% set v = listing.verdict %}
+  <p><b>Заголовок</b></p>
+  <textarea class="copy" rows="1" readonly onclick="this.select()">{{ v.title_de }}</textarea>
+  <p><b>Описание</b></p>
+  <textarea class="copy" rows="7" readonly onclick="this.select()">{{ v.description_de }}{% if v.hashtags %}
+
+{% for t in v.hashtags %}#{{ t|replace(' ', '') }} {% endfor %}{% endif %}</textarea>
+  <button type="button" class="sm" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.previousElementSibling.value);this.textContent='✓ Скопировано'">📋 Копировать описание</button>
+  <p>Состояние: <b>{{ v.condition_de }}</b> · категория: {{ v.category_hint_ru }}</p>
+  <p>{% if v.price_eur %}💶 Цена <b>{{ v.price_eur|money }}</b> · предложения не ниже {{ v.min_price_eur|money }}<br>{% endif %}
+    <span class="muted">{{ v.price_reasoning_ru }}</span></p>
+  {% if v.measurements_to_add_ru %}<p>📏 <b>Добавьте:</b> {{ v.measurements_to_add_ru|join('; ') }}</p>{% endif %}
+  {% if v.photo_tips_ru %}<p>📷 <b>Фото:</b> {{ v.photo_tips_ru|join('; ') }}</p>{% endif %}
+  {% if listing.model != 'шаблон' %}<p class="muted">{{ listing.model }}{% if listing.cost %} · ${{ '%.3f'|format(listing.cost) }}{% endif %} · {{ listing.created_at|ago }} назад</p>{% endif %}
+  {% endif %}
+  {% if error %}<p class="err">📝 {{ error }}</p>{% endif %}
+  {% if listing and listing.note %}<p class="muted">{{ listing.note }}</p>{% endif %}
+  <div class="row">
+    <button hx-post="/items/{{ iid }}/listing{% if listing %}?force=1{% endif %}" hx-target="#listing-box" hx-swap="outerHTML"
+            hx-disabled-elt="this" hx-indicator="#listing-wait">📝 {% if listing %}Написать заново{% else %}Написать объявление{% endif %}</button>
+    <span id="listing-wait" class="htmx-indicator muted">пишу…</span>
+    <span class="muted">{{ 'по шаблону и ценам рынка, без модели' if problem else 'с моделью' }}</span>
+  </div>
+</div>

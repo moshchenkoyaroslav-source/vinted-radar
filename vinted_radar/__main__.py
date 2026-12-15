@@ -23,6 +23,9 @@ def cmd_run(a) -> None:
     setup_logging(load_env().log_level)
     app = _app()
     asyncio.run(app.run(web=not a.no_web))
+    if app.restart_requested:
+        from .ops import restart_process
+        restart_process()
 
 
 def cmd_once(a) -> None:

@@ -40,8 +40,11 @@ DEFAULTS: dict = {
     "skip_relists": True,             # не присылать повторно перевыложенное (тот же продавец)
     "deep_check": "steal",            # off | steal | deals | all — читать страницу лучших находок
     "deep_checks_per_hour": 10,
+    "ai_provider": "off",             # off | local (Ollama) | claude — модель по желанию
+    "ai_local_url": "http://127.0.0.1:11434",
+    "ai_local_model": "gemma3:4b",    # любая модель Ollama, понимающая фото
     "ai_auto": "off",                 # off | steal | deals — автоматическая AI-оценка
-    "ai_model": "claude-opus-5-5",
+    "ai_model": "claude-opus-5-5",    # только для ai_provider = claude
     "ai_effort": "medium",            # low | medium | high — глубина размышлений модели
     "ai_daily_budget_usd": 1.0,
     "weekly_report_day": 6,           # 0 = понедельник … 6 = воскресенье, -1 = выкл.
@@ -49,6 +52,10 @@ DEFAULTS: dict = {
     "backup_to_telegram": True,       # раз в неделю присылать копию базы в Telegram
     "health_alerts": True,            # тревога: перегрев Pi, мало места
     "seller_watch_interval_min": 30,
+    "price_checks_per_hour": 20,      # /price и фото: каждая проверка — 1 запрос к Vinted
+    "flip_markup_pct": 50,            # «выгодно брать до»: наценка при перепродаже
+    "photo_check": "matched",         # off | deals | matched — сравнивать фото с другими объявлениями
+    "photo_checks_per_hour": 60,
 }
 
 
