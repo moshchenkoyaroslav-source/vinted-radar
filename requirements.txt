@@ -8,3 +8,4 @@ itsdangerous>=2.1
 python-dotenv>=1.0
 pyyaml>=6.0
 tzdata
+anthropic>=2.21        # AI-оценка (необязательно, нужен ANTHROPIC_API_KEY)

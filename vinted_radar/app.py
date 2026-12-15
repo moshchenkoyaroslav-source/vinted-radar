@@ -33,6 +33,9 @@ class App:
             self.telegram = TelegramService(self, token)
         self.notifier = Notifier(self.db, s, self.telegram)
         self.poller = Poller(self.db, self.client, s, self.notifier)
+        from .ai import AiAdvisor
+        self.ai = AiAdvisor(self.db, s, vinted=self.client, scorer=self.poller.scorer)
+        self.poller.ai = self.ai
         self.started_at = now()
         self._tasks: list[asyncio.Task] = []
         self._web_server = None

@@ -68,6 +68,11 @@
     a{color:#16a085}
     .min{cursor:pointer;background:#16a085;color:#fff;border-radius:20px;padding:6px 12px;font-weight:600;
          box-shadow:0 4px 14px rgba(0,0,0,.25)}
+    .ai{margin-top:10px;padding-top:8px;border-top:1px solid #e3e6ea;max-height:46vh;overflow:auto}
+    .ai ul{margin:2px 0 6px;padding-left:18px}.ai p{margin:4px 0}
+    .ai textarea{width:100%;box-sizing:border-box;border:1px solid #d5d9de;border-radius:8px;padding:6px;
+                 font:12px system-ui,sans-serif;resize:vertical}
+    .v-buy{color:#16a085}.v-consider{color:#d68910}.v-skip{color:#c0392b}
   `;
   const BADGE_CSS = `
     :host{all:initial}
@@ -333,9 +338,52 @@
         return { ...(await api("POST", "/api/block", { kind: "seller", value: it.seller })), text: "Продавец заблокирован." };
       }));
     }
+    const aiBox = h("div", {});
+    {   // AI-оценка: если ключ не задан, радар ответит, что настроить
+      const aiBtn = h("button", { class: "b" }, "🤖 AI-оценка");
+      aiBtn.addEventListener("click", async () => {
+        aiBtn.disabled = true;
+        aiBox.replaceChildren(h("div", { class: "ai muted" }, "Claude смотрит фото и описание… обычно 15–40 секунд."));
+        const res = await api("POST", "/api/ai", { id: it.id, title: it.title, url: it.url, brand: it.brand,
+          price: it.price, total_price: it.total, photo: it.photo, seller: it.seller });
+        aiBtn.disabled = false;
+        aiBox.replaceChildren(res.ok ? renderAi(res.data) : h("div", { class: "ai err" }, "🤖 " + res.error));
+        cache.delete(String(id));
+      });
+      buttons.push(aiBtn);
+    }
     if (s.known) buttons.push(h("a", { class: "muted", href: `${cfg.botUrl}/items/${id}`, target: "_blank",
                                        style: "align-self:center" }, "в радаре →"));
-    body.replaceChildren(...lines, h("div", { class: "row" }, buttons), msg);
+    body.replaceChildren(...lines, h("div", { class: "row" }, buttons), msg, aiBox);
+  }
+
+  const VERDICT = { buy: "✅ Брать", consider: "🤔 Подумать", skip: "⛔ Пропустить" };
+  const LEVEL = { low: "низкий", medium: "средний", high: "высокий", unknown: "неясно" };
+  function renderAi(d) {
+    const v = d.verdict || {};
+    const list = (title, arr, cls) => (arr && arr.length)
+      ? [h("b", { class: cls || "" }, title), h("ul", {}, arr.map((x) => h("li", {}, x)))] : [];
+    const prices = [v.fair_price_eur ? "честная цена ≈ " + VR.fmtMoney(v.fair_price_eur) : null,
+                    v.resale_price_eur ? "перепродать ≈ " + VR.fmtMoney(v.resale_price_eur) : null].filter(Boolean);
+    const out = [
+      h("div", { class: "big v-" + v.verdict }, "🤖 " + (VERDICT[v.verdict] || "?")),
+      v.summary ? h("p", {}, v.summary) : null,
+      h("p", {}, h("b", {}, "Риск подделки: "), LEVEL[v.authenticity_risk] || "?"),
+      ...list("", v.authenticity_notes),
+      ...list("Состояние", v.condition_notes),
+      ...list("⚠️ Настораживает", v.red_flags, "err"),
+      prices.length ? h("p", {}, "💶 " + prices.join(" · ")) : null,
+      v.photos_to_request && v.photos_to_request.length ? h("p", {}, "📸 Попросить фото: " + v.photos_to_request.join("; ")) : null,
+    ];
+    if (v.message_to_seller_de) {
+      const ta = h("textarea", { rows: "4", readonly: true });
+      ta.value = v.message_to_seller_de;
+      const copy = h("button", { class: "b" }, "📋 Копировать");
+      copy.addEventListener("click", () => { ta.select(); navigator.clipboard.writeText(ta.value).catch(() => document.execCommand("copy")); copy.textContent = "✓ Скопировано"; });
+      out.push(h("b", {}, "✉️ Сообщение продавцу"), ta, copy);
+    }
+    out.push(h("div", { class: "muted" }, `${d.model || ""} · $${(d.cost || 0).toFixed(3)}${d.cached ? " · сохранённая" : ""}`));
+    return h("div", { class: "ai" }, out);
   }
 
   // ------------------------------------------------------------------ жизненный цикл

@@ -1,6 +1,5 @@
 """Клиент против локального сервера, который притворяется Vinted."""
 import asyncio
-import json
 import time
 
 from aiohttp import web

@@ -57,6 +57,7 @@ class Poller:
         self.last_cycle_at: float | None = None
         self.last_probe_at = 0.0
         self.deep_times: list[float] = []    # когда читали страницы вещей (лимит в час)
+        self.ai = None                         # AiAdvisor — автоматическая AI-оценка лучших находок
 
     # ------------------------------------------------------------ расписание
     def _next_run(self, w: Watch) -> float:
@@ -245,6 +246,8 @@ class Poller:
             if self.notifier and w.deliver != "off":
                 for m in reversed(res.matched):  # старые сначала, свежие последними
                     await self.notifier.enqueue_match(m)
+                    if self.ai is not None and self.ai.wants_auto(m):
+                        self.ai.schedule_auto(m, self.notifier)
         return res
 
     # ------------------------------------------------------------ решение по объявлению

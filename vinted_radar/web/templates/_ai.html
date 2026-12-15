@@ -1,0 +1,30 @@
+{# Блок AI-оценки на странице вещи; заменяется целиком через htmx #}
+<div class="panel ai-box" id="ai-box">
+  {% if review %}{% set v = review.verdict %}
+  <div class="row"><b>🤖 AI-оценка:</b>
+    <span class="pill ai-{{ v.verdict }}">{{ VERDICTS.get(v.verdict, v.verdict) }}</span>
+    <span class="muted">уверенность {{ CONFIDENCE.get(v.confidence, v.confidence) }}</span></div>
+  {% if v.summary %}<p>{{ v.summary }}</p>{% endif %}
+  <p><b>Оригинальность:</b> риск подделки {{ LEVELS.get(v.authenticity_risk, v.authenticity_risk) }}</p>
+  {% if v.authenticity_notes %}<ul>{% for x in v.authenticity_notes %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+  {% if v.condition_notes %}<b>Состояние</b><ul>{% for x in v.condition_notes %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+  {% if v.red_flags %}<b class="err">⚠️ Настораживает</b><ul>{% for x in v.red_flags %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+  {% if v.fair_price_eur or v.resale_price_eur %}<p>💶 {% if v.fair_price_eur %}честная цена ≈ <b>{{ v.fair_price_eur|money }}</b>{% endif %}
+    {% if v.resale_price_eur %} · перепродать ≈ <b>{{ v.resale_price_eur|money }}</b>{% endif %}</p>{% endif %}
+  {% if v.photos_to_request %}<p>📸 <b>Попросить фото:</b> {{ v.photos_to_request|join('; ') }}</p>{% endif %}
+  {% if v.message_to_seller_de %}<b>✉️ Сообщение продавцу</b> <span class="muted">(отправляете сами)</span>
+    <textarea class="copy" rows="4" readonly onclick="this.select()">{{ v.message_to_seller_de }}</textarea>
+    <button type="button" class="sm" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.previousElementSibling.value);this.textContent='✓ Скопировано'">📋 Копировать</button>{% endif %}
+  <p class="muted">{{ review.model }} · ${{ '%.3f'|format(review.cost) }} · {{ review.created_at|ago }} назад</p>
+  {% endif %}
+  {% if error %}<p class="err">🤖 {{ error }}</p>{% endif %}
+  {% if problem %}<p class="muted">🤖 AI-оценка не настроена: {{ problem }}</p>
+  {% else %}
+  <div class="row">
+    <button hx-post="/items/{{ iid }}/ai{% if review %}?force=1{% endif %}" hx-target="#ai-box" hx-swap="outerHTML"
+            hx-disabled-elt="this" hx-indicator="#ai-wait">🤖 {% if review %}Оценить заново{% else %}AI-оценка{% endif %}</button>
+    <span id="ai-wait" class="htmx-indicator muted">Claude смотрит фото и описание… 15–40 с</span>
+    <span class="muted">сегодня ${{ '%.2f'|format(spent) }} из ${{ budget }}</span>
+  </div>
+  {% endif %}
+</div>

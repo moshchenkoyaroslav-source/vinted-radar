@@ -21,7 +21,7 @@
     </div>
     {% set risks = it.risk|jsonload %}
     {% if risks %}<div class="alert bad">⚠️ <b>Осторожно:</b> {{ risks|join('; ') }}</div>{% endif %}
-    {% block ai %}{% endblock %}
+    {% include "_ai.html" %}
     {% if it.description %}<details class="panel" open><summary><b>Описание</b> <span class="muted">· со страницы {{ it.checked_at|ago }} назад</span></summary>
       <div class="desc">{{ it.description }}</div></details>
     {% elif not it.checked_at %}<p class="hint">Описание и все фото появятся после «🔄 Обновить с Vinted» (или автоматически для лучших находок).</p>{% endif %}

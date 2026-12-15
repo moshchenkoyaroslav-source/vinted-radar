@@ -8,7 +8,7 @@ importScripts("shared.js");
 const ALLOWED = [
   ["GET", /^\/api\/(health|status|watches|feed)(\?.*)?$/],
   ["GET", /^\/api\/brands\?q=/],
-  ["POST", /^\/api\/(score|track|block|hide|watches|parse-url|pause)$/],
+  ["POST", /^\/api\/(score|track|block|hide|watches|parse-url|pause|ai)$/],
 ];
 
 async function getConfig() {
@@ -32,7 +32,11 @@ async function api(method, path, body) {
   if (!cfg.botUrl) throw new Error("Не задан адрес радара — откройте настройки расширения");
   const url = cfg.botUrl.replace(/\/+$/, "") + path;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 20000);
+  const slow = path.startsWith("/api/ai");          // AI-оценка думает до минуты
+  const limit = slow ? 120000 : 20000;
+  const timer = setTimeout(() => ctrl.abort(), limit);
+  // пока ждём долгий ответ, не даём Chrome усыпить service worker
+  const keepAlive = slow ? setInterval(() => chrome.runtime.getPlatformInfo(() => {}), 20000) : null;
   try {
     const r = await fetch(url, {
       method,
@@ -46,11 +50,12 @@ async function api(method, path, body) {
     if (!r.ok) throw new Error(data.error || "HTTP " + r.status);
     return data;
   } catch (e) {
-    if (e.name === "AbortError") throw new Error("Радар не ответил за 20 с");
+    if (e.name === "AbortError") throw new Error(`Радар не ответил за ${limit / 1000} с`);
     if (e instanceof TypeError) throw new Error("Радар недоступен (" + cfg.botUrl + "). Он включён и вы в домашней сети?");
     throw e;
   } finally {
     clearTimeout(timer);
+    if (keepAlive) clearInterval(keepAlive);
   }
 }
 

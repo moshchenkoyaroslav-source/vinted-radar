@@ -41,8 +41,9 @@ DEFAULTS: dict = {
     "deep_check": "steal",            # off | steal | deals | all — читать страницу лучших находок
     "deep_checks_per_hour": 10,
     "ai_auto": "off",                 # off | steal | deals — автоматическая AI-оценка
-    "ai_model": "claude-sonnet-5-5",
-    "ai_daily_budget_usd": 0.5,
+    "ai_model": "claude-opus-5-5",
+    "ai_effort": "medium",            # low | medium | high — глубина размышлений модели
+    "ai_daily_budget_usd": 1.0,
     "weekly_report_day": 6,           # 0 = понедельник … 6 = воскресенье, -1 = выкл.
     "weekly_report_hour": 19,
     "backup_to_telegram": True,       # раз в неделю присылать копию базы в Telegram

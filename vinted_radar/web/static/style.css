@@ -65,3 +65,7 @@ code{background:var(--panel2);padding:1px 6px;border-radius:6px}
 
 .desc{white-space:pre-wrap;margin-top:8px;font-size:14px}
 .gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:6px;margin-top:8px}.gallery img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:8px}
+.ai-box ul{margin:4px 0 8px;padding-left:20px}.ai-box p{margin:6px 0}
+.pill.ai-buy{border-color:var(--ok);color:var(--ok)}.pill.ai-skip{border-color:var(--err);color:var(--err)}.pill.ai-consider{border-color:var(--deal);color:var(--deal)}
+textarea.copy{width:100%;box-sizing:border-box;margin:6px 0;font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:inherit}
+.htmx-indicator{display:none}.htmx-request .htmx-indicator,.htmx-request.htmx-indicator{display:inline}

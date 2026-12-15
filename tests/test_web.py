@@ -35,6 +35,7 @@ def ctx(tmp_path):
     fake.pages = {1: [mk(1003, price=20), mk(1002, title="Carhartt Kids", price=15), mk(1001)]}
     app.client = fake
     app.poller.client = fake
+    app.ai.vinted = fake
     app.settings.set("quiet_hours", "")
     yield app
     app.db.close()
@@ -283,3 +284,28 @@ def test_item_refresh_shows_description_photos_and_risk(ctx, web):
     assert "Überweisung" in page and "Осторожно" in page and "f800/2.jpeg" in page
     assert ctx.db.item(1004)["status"] == "reserved"
     assert "⏳ зарезервировано" in web.get("/feed").text
+
+
+def test_ai_on_item_page_and_api(ctx, web, monkeypatch):
+    from .test_ai import FakeAnthropic
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    seed(ctx)
+    r = web.get("/items/1004")
+    assert r.status_code == 200 and "AI-оценка не настроена" in r.text
+    assert web.post("/items/1004/ai").status_code == 200
+    assert "не настроен" in web.post("/api/ai", json={"id": 1004}).json()["error"]
+    fake = FakeAnthropic()
+    ctx.ai._factory = lambda: fake
+    r = web.post("/items/1004/ai")
+    assert "✅ брать" in r.text and "Hallo!" in r.text and "Оценить заново" in r.text
+    r = web.get("/items/1004")
+    assert "✅ брать" in r.text and "Копировать" in r.text
+    # расширение: вещи ещё нет в базе — добавится и оценится
+    r = web.post("/api/ai", json={"id": 777, "title": "Stone Island Jacke", "brand": "Stone Island",
+                                  "url": "https://www.vinted.de/items/777", "price": 120})
+    d = r.json()
+    assert d["ok"] and d["verdict"]["verdict"] == "buy" and d["spent_today"] > 0
+    assert ctx.db.item(777)["source"] == "extension"
+    assert len(fake.calls) == 2
+    assert web.get("/api/health").json()["ai"] is True

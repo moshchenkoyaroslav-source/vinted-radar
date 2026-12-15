@@ -35,7 +35,8 @@ COMMANDS = [
     ("deals", "Лучшие находки за сутки"), ("stats", "Статистика"),
     ("tracked", "Вещи, за которыми слежу"), ("block", "Блок-лист"),
     ("quiet", "Тихие часы"), ("pause", "Пауза"), ("resume", "Продолжить"),
-    ("settings", "Настройки"), ("web", "Веб-интерфейс"), ("help", "Справка"),
+    ("settings", "Настройки"), ("web", "Веб-интерфейс"), ("ai", "AI-оценка: статус и расходы"),
+    ("help", "Справка"),
 ]
 HELP = """<b>vinted-radar</b> — слежу за Vinted и присылаю находки.
 
@@ -48,6 +49,7 @@ HELP = """<b>vinted-radar</b> — слежу за Vinted и присылаю н�
 <b>Находки</b>
 /deals — лучшие за сутки · /stats — статистика
 /tracked — вещи, за которыми слежу (кнопка ⭐ под карточкой)
+/ai — AI-оценка: настройка и расходы (кнопка 🤖 под карточкой)
 
 <b>Фильтры</b>
 /block — блок-лист · /block word СЛОВО · /block seller ЛОГИН · /block brand БРЕНД
@@ -138,7 +140,9 @@ class TelegramService:
             kb.button(text="🚫 Продавец", callback_data=f"bls:{it.id}")
         if watch_id:
             kb.button(text="⏸ Поиск", callback_data=f"wp:{watch_id}")
-        kb.adjust(1, 2, 2)
+        if getattr(self.app, "ai", None) is not None and self.app.ai.available:
+            kb.button(text="🤖 AI-оценка", callback_data=f"ai:{it.id}")
+        kb.adjust(1, 2, 2, 1)
         return kb.as_markup()
 
     async def send_item(self, chat_id: int, it, payload: dict, silent: bool = False,
@@ -692,7 +696,60 @@ class TelegramService:
                 await cb.answer("⏸ Наблюдение на паузе")
                 await cb.message.answer(f"⏸ Наблюдение #{val} на паузе.", reply_markup=kb.as_markup())
 
+        @r.callback_query(F.data.startswith("ai:"))
+        async def ai_button(cb: CallbackQuery):
+            if not self._allowed(cb.message.chat.id):
+                return
+            iid = int(cb.data.split(":", 1)[1])
+            await self._ai_reply(cb, iid)
+
+        @r.message(Command("ai"))
+        async def ai_cmd(msg: Message, command: CommandObject):
+            if not self._allowed(msg.chat.id):
+                return
+            await msg.answer(self._ai_status_text())
+
     # ================================================================ помощники
+    def _ai_status_text(self) -> str:
+        ai = self.app.ai
+        s = self.app.settings
+        problem = ai.setup_problem()
+        lines = ["<b>🤖 AI-оценка</b>"]
+        if problem:
+            lines.append("Не настроено: " + escape(problem))
+        else:
+            lines.append(f"Модель: {escape(str(s['ai_model']))} · глубина {escape(str(s['ai_effort']))}")
+            lines.append(f"Сегодня потрачено ${ai.spent_today():.2f} из ${float(s['ai_daily_budget_usd']):g}")
+            lines.append(f"Автоматически: {escape(str(s['ai_auto']))} "
+                         "(/settings ai_auto off|steal|deals)")
+        lines.append("Нажмите «🤖 AI-оценка» под карточкой — проверю оригинальность и состояние "
+                     "по фото, оценю цену и напишу сообщение продавцу на немецком.")
+        return "\n".join(lines)
+
+    async def _ai_reply(self, cb: CallbackQuery, iid: int) -> None:
+        from ..ai import AiError, review_html
+        ai = self.app.ai
+        cached = ai.last_review(iid, 3)
+        if not cached:
+            problem = ai.setup_problem()
+            if problem:
+                await cb.answer("AI не настроен", show_alert=False)
+                await cb.message.reply("🤖 AI не настроен: " + escape(problem))
+                return
+            await cb.answer("🤖 Смотрю фото и описание… обычно 15–40 секунд")
+        else:
+            await cb.answer()
+        try:
+            res = await ai.review(iid)
+        except AiError as e:
+            await cb.message.reply("🤖 Не получилось: " + escape(str(e)))
+            return
+        except Exception as e:  # noqa: BLE001
+            log.exception("AI-оценка %s", iid)
+            await cb.message.reply("🤖 Ошибка: " + escape(str(e)[:200]))
+            return
+        await cb.message.reply(review_html(res))
+
     def _cond_kb(self, chosen: list[int]):
         kb = InlineKeyboardBuilder()
         for cid, label in CONDITIONS.items():

@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
+from ..ai import CONFIDENCE, LEVELS, VERDICTS, AiError
 from ..config import DEFAULTS
 from ..engine.risk import scam_signals
 from ..engine.watch import DELIVER_MODES, Watch
@@ -66,8 +67,9 @@ SETTING_LABELS = {
     "skip_relists": ("Не присылать перевыложенное повторно", "если уже присылал и продавец тот же"),
     "deep_check": ("Глубокая проверка", "off · steal · deals · all — читать страницу вещи: описание, фото, признаки мошенничества"),
     "deep_checks_per_hour": ("Глубоких проверок в час", "каждая — 1 запрос к Vinted"),
-    "ai_auto": ("AI-оценка автоматически", "off · steal · deals (нужен ANTHROPIC_API_KEY в .env)"),
-    "ai_model": ("Модель AI", "claude-sonnet-5-5 — баланс; claude-haiku-5-5 — дешевле; claude-opus-5-5 — точнее"),
+    "ai_auto": ("AI-оценка автоматически", "off · steal · deals · all (нужен ANTHROPIC_API_KEY в .env)"),
+    "ai_model": ("Модель AI", "claude-opus-5-5 — точнее (≈ $0.05–0.10 за оценку); claude-sonnet-5-5 — вдвое дешевле; claude-haiku-5-5 — в 40 раз дешевле, но проще"),
+    "ai_effort": ("Глубина AI-анализа", "low — быстрее и дешевле; medium; high — тщательнее и дороже"),
     "ai_daily_budget_usd": ("Лимит AI в день, $", "после лимита оценки до завтра не делаются"),
     "weekly_report_day": ("Недельный отчёт: день", "0 — пн … 6 — вс, -1 — выключить"),
     "weekly_report_hour": ("Недельный отчёт: час", ""),
@@ -95,6 +97,7 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
     env.filters["cond"] = lambda cid, txt=None: CONDITIONS.get(cid) or txt or ""
     env.filters["jsonload"] = lambda s: json.loads(s) if s else []
     env.globals["CONDITIONS"] = CONDITIONS
+    env.globals.update(VERDICTS=VERDICTS, LEVELS=LEVELS, CONFIDENCE=CONFIDENCE)
     env.globals["DELIVER_MODES"] = DELIVER_MODES
     env.globals["MODE_LABEL"] = {"instant": "🔔 сразу", "silent": "🔕 без звука",
                                  "digest": "🗞 дайджест", "off": "⛔ не слать"}
@@ -246,9 +249,24 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
                           (size=? OR ? IS NULL) ORDER BY first_seen DESC LIMIT 8""",
                        (it["brand"], iid, it["size"], it["size"]))
         return page(request, "item.html", it=it, seller=seller, tracked=tracked, similar=similar,
+                    **ai_ctx(iid),
                     hits=[(h, Watch.from_json(h["data"]).name if h["data"] else "") for h in hits],
                     price_chart=step_line(prices, unit=" €") if prices else "",
                     likes_chart=step_line(likes) if len(likes) > 1 else "", nav="feed")
+
+    def ai_ctx(iid: int, review=None, error=None) -> dict:
+        ai = ctx.ai
+        return {"iid": iid, "review": review or ai.last_review(iid), "error": error,
+                "problem": ai.setup_problem(), "spent": ai.spent_today(),
+                "budget": f"{float(settings['ai_daily_budget_usd']):g}"}
+
+    @app.post("/items/{iid}/ai", response_class=HTMLResponse)
+    async def item_ai(request: Request, iid: int, force: int = 0):
+        try:
+            res = await ctx.ai.review(iid, force=bool(force))
+            return templates.TemplateResponse(request, "_ai.html", ai_ctx(iid, review=res))
+        except AiError as e:
+            return templates.TemplateResponse(request, "_ai.html", ai_ctx(iid, error=str(e)))
 
     @app.post("/items/{iid}/refresh", response_class=HTMLResponse)
     async def item_refresh(request: Request, iid: int):
@@ -602,7 +620,8 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
     async def api_health():
         return {"ok": True, "version": _version(), "paused": settings["paused"],
                 "blocked": ctx.client.blocked_until > now(),
-                "last_ok_at": ctx.client.last_ok_at, "watches": len(db.watches(active_only=True))}
+                "last_ok_at": ctx.client.last_ok_at, "watches": len(db.watches(active_only=True)),
+                "ai": ctx.ai.available}
 
     @app.get("/api/status")
     async def api_status():
@@ -725,6 +744,13 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
     @app.post("/api/track")
     async def api_track(request: Request):
         b = await request.json()
+        iid = ensure_item(b)
+        db.x("INSERT OR IGNORE INTO tracked(item_id, created_at, last_price, last_check) VALUES(?,?,?,?)",
+             (iid, now(), b.get("price"), now()))
+        return {"ok": True}
+
+    def ensure_item(b: dict) -> int:
+        """Вещь со страницы Vinted (из расширения), которой ещё нет в базе — добавить."""
         iid = int(b["id"])
         if not db.item(iid):
             db.x("""INSERT OR IGNORE INTO items(id, title, url, brand, size, price, total_price, photo,
@@ -732,9 +758,22 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
                  (iid, b.get("title"), b.get("url"), b.get("brand"), b.get("size"), b.get("price"),
                   b.get("total_price") or b.get("price"), b.get("photo"), b.get("seller"),
                   "extension", now(), now()))
-        db.x("INSERT OR IGNORE INTO tracked(item_id, created_at, last_price, last_check) VALUES(?,?,?,?)",
-             (iid, now(), b.get("price"), now()))
-        return {"ok": True}
+        return iid
+
+    @app.post("/api/ai")
+    async def api_ai(request: Request):
+        """AI-оценка вещи (кнопка в расширении). Может занять до минуты."""
+        b = await request.json()
+        try:
+            iid = ensure_item(b)
+        except (KeyError, TypeError, ValueError):
+            return JSONResponse({"error": "нужен id вещи"}, status_code=400)
+        try:
+            res = await ctx.ai.review(iid, force=bool(b.get("force")))
+        except AiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"ok": True, **res, "spent_today": round(ctx.ai.spent_today(), 4),
+                "budget": float(settings["ai_daily_budget_usd"])}
 
     @app.post("/api/block")
     async def api_block(request: Request):
