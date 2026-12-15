@@ -7,6 +7,7 @@ import json
 import os
 import time
 from datetime import datetime
+from html import escape
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,6 +18,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
 from ..config import DEFAULTS
+from ..engine.risk import scam_signals
 from ..engine.watch import DELIVER_MODES, Watch
 from ..notify.formatter import country_flag
 from ..util import fmt_money, human_age, median, now
@@ -56,6 +58,22 @@ SETTING_LABELS = {
     "keep_days": ("Хранить историю, дней", ""),
     "timezone": ("Часовой пояс", "Europe/Berlin"),
     "show_photo": ("Фото в Telegram", ""),
+    "use_synonyms": ("Синонимы в фильтрах", "af1 = air force 1, jacke = jacket и т. п."),
+    "synonyms": ("Свои синонимы", "через ; — например: bape = a bathing ape; sb = skateboarding"),
+    "notify_price_drops": ("Сообщать о подешевевших", "отсеянное по цене стало подходить / присланное ещё дешевле"),
+    "rematch_drop_pct": ("«Ещё дешевле» от, %", "для уже присланных вещей"),
+    "relist_detect": ("Узнавать перевыложенные", "тот же продавец или полностью совпадающая вещь"),
+    "skip_relists": ("Не присылать перевыложенное повторно", "если уже присылал и продавец тот же"),
+    "deep_check": ("Глубокая проверка", "off · steal · deals · all — читать страницу вещи: описание, фото, признаки мошенничества"),
+    "deep_checks_per_hour": ("Глубоких проверок в час", "каждая — 1 запрос к Vinted"),
+    "ai_auto": ("AI-оценка автоматически", "off · steal · deals (нужен ANTHROPIC_API_KEY в .env)"),
+    "ai_model": ("Модель AI", "claude-sonnet-5-5 — баланс; claude-haiku-5-5 — дешевле; claude-opus-5-5 — точнее"),
+    "ai_daily_budget_usd": ("Лимит AI в день, $", "после лимита оценки до завтра не делаются"),
+    "weekly_report_day": ("Недельный отчёт: день", "0 — пн … 6 — вс, -1 — выключить"),
+    "weekly_report_hour": ("Недельный отчёт: час", ""),
+    "backup_to_telegram": ("Копия базы в Telegram раз в неделю", "на случай поломки карты памяти Pi"),
+    "health_alerts": ("Тревоги о здоровье Pi", "перегрев, мало места на карте"),
+    "seller_watch_interval_min": ("Опрос любимых продавцов, мин", ""),
 }
 
 
@@ -235,19 +253,18 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
     @app.post("/items/{iid}/refresh", response_class=HTMLResponse)
     async def item_refresh(request: Request, iid: int):
         it = db.item(iid)
+        if not it or not it["url"]:
+            return HTMLResponse('<span class="err">Нет ссылки на объявление</span>')
         try:
             info = await ctx.client.item_page(it["url"])
         except VintedError as e:
-            return HTMLResponse(f'<span class="err">Ошибка: {e}</span>')
-        if info.get("favourites") is not None:
-            db.x("UPDATE items SET favourites=?, views=COALESCE(?, views) WHERE id=?",
-                 (info["favourites"], info.get("views"), iid))
-            db.x("INSERT INTO like_points(item_id, ts, favourites, views) VALUES(?,?,?,?)",
-                 (iid, now(), info["favourites"], info.get("views")))
-        if info.get("status"):
-            db.set_item_status(iid, info["status"])
-        return HTMLResponse(f'<span class="ok">Обновлено: ♥ {info.get("favourites")}, '
-                            f'👁 {info.get("views")}, статус {info.get("status") or "?"}</span>')
+            return HTMLResponse(f'<span class="err">Ошибка: {escape(str(e))}</span>')
+        seller = db.seller(it["seller_id"]) if it["seller_id"] else None
+        deal = db.q1("SELECT MAX(deal_pct) FROM watch_items WHERE item_id=?", (iid,))[0]
+        risks = scam_signals(info.get("description"), deal_pct=deal,
+                             seller_reviews=seller["reviews"] if seller else None)
+        db.save_item_page(iid, info, risks)
+        return HTMLResponse("", headers={"HX-Refresh": "true"})
 
     # ---------------------------------------------------------------- действия с вещью
     @app.post("/items/{iid}/{action}", response_class=HTMLResponse)

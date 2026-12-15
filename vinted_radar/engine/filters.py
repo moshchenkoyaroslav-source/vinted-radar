@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from ..util import norm_text
 from ..vinted.models import CONDITIONS, Item
 from .dictionaries import DAMAGE_TERMS, FAKE_TERMS
+from .synonyms import SYNONYMS
 from .watch import Watch
 
 
@@ -44,17 +45,20 @@ def _term_regex(term: str) -> re.Pattern | None:
     return re.compile(r"(?<!\w)" + re.escape(n) + tail)
 
 
-def term_matches(term: str, text_norm: str) -> bool:
-    """Термин: «слово», «фраза из слов», «a|b» (или), «слово*» (начало слова)."""
+def term_matches(term: str, text_norm: str, synonyms: bool = True) -> bool:
+    """Термин: «слово», «фраза из слов», «a|b» (или), «слово*» (начало слова).
+    С синонимами «af1» находит и «air force 1»."""
     for alt in term.strip().strip('"').split("|"):
-        rx = _term_regex(alt.strip())
-        if rx and rx.search(text_norm):
-            return True
+        alts = SYNONYMS.alternatives(alt.strip()) if synonyms else [alt.strip()]
+        for a in alts:
+            rx = _term_regex(a)
+            if rx and rx.search(text_norm):
+                return True
     return False
 
 
-def find_terms(terms, text_norm: str) -> list[str]:
-    return [t for t in terms if term_matches(t, text_norm)]
+def find_terms(terms, text_norm: str, synonyms: bool = True) -> list[str]:
+    return [t for t in terms if term_matches(t, text_norm, synonyms)]
 
 
 def brand_matches(item_brand: str | None, wanted: list[str]) -> bool:
@@ -62,9 +66,10 @@ def brand_matches(item_brand: str | None, wanted: list[str]) -> bool:
     if not b:
         return False
     for w in wanted:
-        n = norm_text(w)
-        if n and (b == n or b.startswith(n + " ") or n.startswith(b + " ")):
-            return True
+        for alt in SYNONYMS.alternatives(w):
+            n = norm_text(alt)
+            if n and (b == n or b.startswith(n + " ") or n.startswith(b + " ")):
+                return True
     return False
 
 
@@ -113,13 +118,13 @@ def evaluate(item: Item, w: Watch, block: Blocklist | None = None,
     if ex:
         v.reject("исключающее слово: " + ", ".join(ex))
 
-    fakes = find_terms(FAKE_TERMS, text)
+    fakes = find_terms(FAKE_TERMS, text, synonyms=False)
     if fakes:
         if w.skip_fakes:
             v.reject("похоже на фейк: " + ", ".join(fakes))
         else:
             v.flags.append("fake?")
-    damage = find_terms(DAMAGE_TERMS, text)
+    damage = find_terms(DAMAGE_TERMS, text, synonyms=False)
     if damage:
         if w.skip_damaged:
             v.reject("дефект: " + ", ".join(damage))

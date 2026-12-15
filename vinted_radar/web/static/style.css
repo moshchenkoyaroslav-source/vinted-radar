@@ -62,3 +62,6 @@ code{background:var(--panel2);padding:1px 6px;border-radius:6px}
 @media (max-width:860px){.split{grid-template-columns:1fr}}
 .brands-suggest{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
 .htmx-request .spin{display:inline}.spin{display:none}
+
+.desc{white-space:pre-wrap;margin-top:8px;font-size:14px}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:6px;margin-top:8px}.gallery img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:8px}

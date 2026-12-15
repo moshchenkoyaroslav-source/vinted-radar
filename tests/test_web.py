@@ -269,3 +269,17 @@ def test_extension_zip_is_preconfigured(ctx, web):
     assert "vinted-radar-extension/manifest.json" in names
     d = json.loads(z.read("vinted-radar-extension/defaults.json"))
     assert d["botUrl"] == "http://testserver" and d["token"] == ctx.db.secret("api_token", 24)
+
+
+def test_item_refresh_shows_description_photos_and_risk(ctx, web):
+    seed(ctx)
+    ctx.client.page_info = {"description": "Top! Zahlung nur per Überweisung bitte",
+                            "photos": ["https://images1.vinted.net/t/a/f800/1.jpeg",
+                                       "https://images1.vinted.net/t/a/f800/2.jpeg"],
+                            "views": 12, "favourites": 3, "status": "reserved"}
+    r = web.post("/items/1004/refresh")
+    assert r.status_code == 200 and r.headers.get("HX-Refresh") == "true"
+    page = web.get("/items/1004").text
+    assert "Überweisung" in page and "Осторожно" in page and "f800/2.jpeg" in page
+    assert ctx.db.item(1004)["status"] == "reserved"
+    assert "⏳ зарезервировано" in web.get("/feed").text

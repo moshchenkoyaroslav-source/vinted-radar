@@ -12,6 +12,11 @@
     <div class="meta">{{ [r.brand, r.size and ('р. ' ~ r.size), r.condition_id|cond(r.condition)]|select|join(' · ') }}</div>
     <div class="meta">{% if r.median %}рынок ≈ {{ r.median|money }} · {% endif %}{{ r.found_at|ago }} назад{% if r.s_country %} · {{ r.s_country|flag }}{% endif %}{% if r.s_rating %} · ⭐{{ '%.1f'|format(r.s_rating) }}{% endif %}</div>
     {% if r.watch_name %}<div class="meta">🔎 {{ r.watch_name }}</div>{% endif %}
+    {% if 'cheaper' in r.flags %}<div class="meta ok">📉 подешевело</div>{% endif %}
+    {% if 'relist' in r.flags %}<div class="meta">♻️ перевыложено</div>{% endif %}
+    {% if 'risk' in r.flags %}<div class="meta err">⚠️ признаки мошенничества</div>{% endif %}
+    {% if 'reserved' in r.flags or r.status == 'reserved' %}<div class="meta">⏳ зарезервировано</div>{% endif %}
+    {% if r.status == 'sold' %}<div class="meta">✅ продано</div>{% endif %}
     {% if 'damaged' in r.flags %}<div class="meta">⚠️ возможен дефект</div>{% endif %}
     {% if 'fake?' in r.flags %}<div class="meta">❓ проверьте оригинальность</div>{% endif %}
     {% if show_reason and r.reason %}<div class="reason">✖ {{ r.reason }}</div>{% endif %}

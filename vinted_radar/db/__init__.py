@@ -8,7 +8,7 @@ import sqlite3
 from typing import Any, Iterable
 
 from ..engine.watch import Watch
-from ..util import now
+from ..util import norm_text, now
 from ..vinted.models import Item
 
 MIGRATIONS: list[str] = [
@@ -91,6 +91,21 @@ MIGRATIONS: list[str] = [
                          source TEXT, message TEXT);
     CREATE INDEX events_ts ON events(ts);
     """,
+    # 2 — перевыложенные объявления, глубокая проверка, AI-оценки
+    """
+    ALTER TABLE items ADD COLUMN title_norm TEXT;
+    ALTER TABLE items ADD COLUMN description TEXT;
+    ALTER TABLE items ADD COLUMN photos TEXT;
+    ALTER TABLE items ADD COLUMN checked_at REAL;
+    ALTER TABLE items ADD COLUMN risk TEXT;
+    UPDATE items SET title_norm = norm(title);
+    CREATE INDEX items_title_norm ON items(title_norm);
+    CREATE TABLE ai_reviews (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, created_at REAL,
+        model TEXT, verdict TEXT, cost_usd REAL, error TEXT
+    );
+    CREATE INDEX ai_item ON ai_reviews(item_id, created_at);
+    """,
 ]
 
 
@@ -104,6 +119,7 @@ class Database:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
+        self.conn.create_function("norm", 1, norm_text, deterministic=True)
         self.migrate()
 
     # ------------------------------------------------------------ базовое
@@ -234,24 +250,28 @@ class Database:
                       [wid, *ids])
         return {r[0] for r in rows}
 
-    def upsert_item(self, it: Item, age_s: float | None = None) -> None:
+    def upsert_item(self, it: Item, age_s: float | None = None) -> sqlite3.Row | None:
+        """Сохраняет объявление; возвращает прежние цену/лайки (None — новое)."""
         t = now()
         old = self.q1("SELECT price, total_price, favourites, views FROM items WHERE id=?", (it.id,))
         if old is None:
             self.x("""INSERT INTO items(id, title, url, brand, size, condition, condition_id,
                       price, total_price, currency, photo, favourites, views, seller_id,
-                      seller_login, promoted, source, first_seen, last_seen, est_age_s)
-                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      seller_login, promoted, source, first_seen, last_seen, est_age_s, title_norm)
+                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                    (it.id, it.title, it.url, it.brand, it.size, it.condition, it.condition_id,
                     it.price, it.total_price, it.currency, it.photo, it.favourites, it.views,
-                    it.seller_id, it.seller_login, _b(it.promoted), it.source, t, t, age_s))
+                    it.seller_id, it.seller_login, _b(it.promoted), it.source, t, t, age_s,
+                    norm_text(it.title)))
             if it.price is not None:
                 self.x("INSERT INTO price_points(item_id, ts, price, total_price) VALUES(?,?,?,?)",
                        (it.id, t, it.price, it.total_price))
             if it.favourites is not None:
                 self.x("INSERT INTO like_points(item_id, ts, favourites, views) VALUES(?,?,?,?)",
                        (it.id, t, it.favourites, it.views))
-            return
+            return None
+        if it.title:
+            self.x("UPDATE items SET title_norm=? WHERE id=?", (norm_text(it.title), it.id))
         self.x("""UPDATE items SET title=COALESCE(?, title), url=COALESCE(?, url),
                   brand=COALESCE(?, brand), size=COALESCE(?, size),
                   condition=COALESCE(?, condition), condition_id=COALESCE(?, condition_id),
@@ -268,6 +288,25 @@ class Database:
         if it.favourites is not None and it.favourites != old["favourites"]:
             self.x("INSERT INTO like_points(item_id, ts, favourites, views) VALUES(?,?,?,?)",
                    (it.id, t, it.favourites, it.views))
+        return old
+
+    def save_item_page(self, iid: int, info: dict, risks: list[str] | None = None) -> None:
+        """Данные со страницы вещи: описание, фото, лайки, просмотры, статус, риски."""
+        self.x("""UPDATE items SET description=COALESCE(?, description),
+                  photos=COALESCE(?, photos), checked_at=?, risk=?,
+                  favourites=COALESCE(?, favourites), views=COALESCE(?, views),
+                  seller_id=COALESCE(seller_id, ?) WHERE id=?""",
+               (info.get("description") or None,
+                json.dumps(info["photos"]) if info.get("photos") else None, now(),
+                json.dumps(risks, ensure_ascii=False) if risks else None,
+                info.get("favourites"), info.get("views"), info.get("seller_id"), iid))
+        if info.get("favourites") is not None:
+            self.x("INSERT INTO like_points(item_id, ts, favourites, views) VALUES(?,?,?,?)",
+                   (iid, now(), info["favourites"], info.get("views")))
+        if info.get("status") in ("sold", "reserved", "deleted", "hidden", "active"):
+            row = self.q1("SELECT status FROM items WHERE id=?", (iid,))
+            if row and row["status"] != info["status"]:
+                self.set_item_status(iid, info["status"])
 
     def add_watch_item(self, wid: int, iid: int, state: str, reason: str | None = None,
                        flags: list[str] | None = None, deal_pct: float | None = None,

@@ -7,12 +7,15 @@ import logging
 import random
 from dataclasses import dataclass, field
 
-from ..util import now
+from ..util import norm_text, now
 from ..vinted.errors import ApiChanged, Blocked, NetworkError, RateLimited, VintedError
 from ..vinted.models import Item
-from .filters import evaluate
+from .dictionaries import DAMAGE_TERMS, FAKE_TERMS
+from .filters import Verdict, evaluate, find_terms
 from .idclock import IdClock
+from .risk import scam_signals
 from .scoring import Score, Scorer, likes_per_hour
+from .synonyms import SYNONYMS
 from .watch import Watch
 
 log = logging.getLogger("poller")
@@ -25,6 +28,8 @@ class Match:
     score: Score
     flags: list[str] = field(default_factory=list)
     age_s: float | None = None
+    header: str = ""                    # строка над карточкой: «📉 Подешевело…», «♻️ …»
+    notes: list[str] = field(default_factory=list)   # доп. строки: признаки риска и т. п.
 
 
 @dataclass
@@ -51,6 +56,7 @@ class Poller:
         self.wake = asyncio.Event()
         self.last_cycle_at: float | None = None
         self.last_probe_at = 0.0
+        self.deep_times: list[float] = []    # когда читали страницы вещей (лимит в час)
 
     # ------------------------------------------------------------ расписание
     def _next_run(self, w: Watch) -> float:
@@ -127,6 +133,7 @@ class Poller:
         if force_seed is not None:
             seeded = not force_seed
         self.scorer.reset_cache()
+        SYNONYMS.configure(self.s["synonyms"], self.s["use_synonyms"])
         try:
             items = await self.client.search(w, 1)
             res.source = self.client.last_source
@@ -172,12 +179,20 @@ class Poller:
         new_items = [it for it in items if it.id not in known]
         res.new = len(new_items)
 
+        block = self.db.blocklist()
+        hidden = self.db.hidden_ids()
+        budget = {"lookups": int(self.s["seller_lookups_per_run"])}
+
         # уже известные: обновляем цену/лайки, проверяем «горячесть» и снижение цены
         if not dry_run:
+            olds = {}
             for it in items:
                 if it.id in known:
-                    self.db.upsert_item(it)
-            await self._hot_and_tracked(w, [it for it in items if it.id in known])
+                    olds[it.id] = self.db.upsert_item(it)
+            known_items = [it for it in items if it.id in known]
+            await self._hot_and_tracked(w, known_items)
+            if seeded:
+                await self._price_drops(w, known_items, olds, block, hidden, budget, res)
 
         if not seeded:
             res.seeded = True
@@ -195,30 +210,24 @@ class Poller:
                     self._done(w, res, ok=True)
                     return res
 
-        block = self.db.blocklist()
-        hidden = self.db.hidden_ids()
-        lookups = int(self.s["seller_lookups_per_run"])
+        relists = bool(self.s["relist_detect"])
         for it in sorted(new_items, key=lambda x: -x.id):
             age = self.clock.age_seconds(it.id)
             if not dry_run:
                 self.db.upsert_item(it, age)
-            self._apply_known_seller(it)
-            verdict = evaluate(it, w, block, age, hidden)
-            if verdict.ok and verdict.needs_seller and it.seller_id and lookups > 0:
-                lookups -= 1
-                if await self._lookup_seller(it):
-                    verdict = evaluate(it, w, block, age, hidden)
-            if verdict.ok and verdict.needs_seller:
-                verdict.flags.append("seller?")
-            sc = self.scorer.score(it, w)
-            if verdict.ok and w.only_deals and not sc.tier:
-                verdict.reject("не выгодно" + (f" ({sc.deal_pct:+.0f}%)" if sc.deal_pct is not None
-                                               else " (мало данных для медианы)"))
-            if verdict.ok and w.min_deal_pct is not None and (sc.deal_pct is None
-                                                               or sc.deal_pct < w.min_deal_pct):
-                verdict.reject(f"скидка к рынку {sc.deal_pct or 0:.0f}% < {w.min_deal_pct:g}%")
+            verdict, sc = await self._judge(w, it, block, hidden, age, budget)
+            header = ""
+            if relists:
+                prev, same_seller = self.find_relist(it)
+                if prev is not None:
+                    verdict.flags.append("relist")
+                    was = prev["price"]
+                    header = "♻️ Перевыложено" + (f": раньше {was:g} €" if was and it.price
+                                                 and abs(was - it.price) > 0.009 else "")
+                    if same_seller and self.s["skip_relists"] and self._was_matched(w, prev["id"]):
+                        verdict.reject(f"перевыложено — уже присылал (#{prev['id']})")
             if verdict.ok:
-                m = Match(w, it, sc, verdict.flags, age)
+                m = Match(w, it, sc, verdict.flags, age, header)
                 res.matched.append(m)
                 if not dry_run:
                     self.db.add_watch_item(w.id, it.id, "matched", None, verdict.flags,
@@ -230,11 +239,157 @@ class Poller:
                     self.db.add_watch_item(w.id, it.id, "rejected", reason, verdict.flags,
                                            sc.deal_pct, sc.tier, sc.median)
         if not dry_run:
+            for m in res.matched:
+                await self._deep_check(m)
             self._done(w, res, ok=True)
             if self.notifier and w.deliver != "off":
                 for m in reversed(res.matched):  # старые сначала, свежие последними
                     await self.notifier.enqueue_match(m)
         return res
+
+    # ------------------------------------------------------------ решение по объявлению
+    async def _judge(self, w: Watch, it: Item, block, hidden, age, budget) -> tuple[Verdict, Score]:
+        self._apply_known_seller(it)
+        verdict = evaluate(it, w, block, age, hidden)
+        if verdict.ok and verdict.needs_seller and it.seller_id and budget["lookups"] > 0:
+            budget["lookups"] -= 1
+            if await self._lookup_seller(it):
+                verdict = evaluate(it, w, block, age, hidden)
+        if verdict.ok and verdict.needs_seller:
+            verdict.flags.append("seller?")
+        sc = self.scorer.score(it, w)
+        if verdict.ok and w.only_deals and not sc.tier:
+            verdict.reject("не выгодно" + (f" ({sc.deal_pct:+.0f}%)" if sc.deal_pct is not None
+                                           else " (мало данных для медианы)"))
+        if verdict.ok and w.min_deal_pct is not None and (sc.deal_pct is None
+                                                           or sc.deal_pct < w.min_deal_pct):
+            verdict.reject(f"скидка к рынку {sc.deal_pct or 0:.0f}% < {w.min_deal_pct:g}%")
+        return verdict, sc
+
+    # ------------------------------------------------------------ подешевевшие
+    async def _price_drops(self, w: Watch, known_items: list[Item], olds: dict, block, hidden,
+                           budget, res: RunResult) -> None:
+        """Цена упала: отсеянное раньше может подойти, присланное — стать ещё выгоднее."""
+        if not self.s["notify_price_drops"] or not w.id or not known_items:
+            return
+        ids = [i.id for i in known_items]
+        marks = ",".join("?" * len(ids))
+        states = {r["item_id"]: r["state"] for r in self.db.q(
+            f"SELECT item_id, state FROM watch_items WHERE watch_id=? AND item_id IN ({marks})",
+            [w.id, *ids])}
+        tracked = {r[0] for r in self.db.q(f"SELECT item_id FROM tracked WHERE item_id IN ({marks})",
+                                           ids)}
+        min_drop = float(self.s["rematch_drop_pct"])
+        for it in known_items:
+            old = olds.get(it.id)
+            o = old["price"] if old is not None else None
+            n = it.price
+            if o is None or n is None or n >= o - 0.009 or o <= 0:
+                continue
+            drop = (1 - n / o) * 100
+            state = states.get(it.id)
+            if state in ("rejected", "seeded"):
+                # возраст не проверяем: смысл как раз в том, что старое подешевело
+                verdict, sc = await self._judge(w, it, block, hidden, None, budget)
+                if verdict.ok:
+                    flags = verdict.flags + ["cheaper"]
+                    m = Match(w, it, sc, flags, self.clock.age_seconds(it.id),
+                              f"📉 Подешевело: {o:g} → {n:g} € (−{drop:.0f}%) и теперь подходит")
+                    res.matched.append(m)
+                    self.db.add_watch_item(w.id, it.id, "matched", None, flags,
+                                           sc.deal_pct, sc.tier, sc.median)
+            elif state == "matched" and it.id not in tracked and drop >= min_drop \
+                    and self.notifier and w.deliver != "off":
+                await self.notifier.enqueue_event(
+                    "price_drop", it.id, w.id, f"📉 Ещё дешевле: {o:g} → {n:g} € (−{drop:.0f}%)",
+                    unique=False)
+
+    # ------------------------------------------------------------ перевыложенные
+    def find_relist(self, it: Item):
+        """Похожее объявление того же продавца (или неотличимое) за 30 дней.
+        Возвращает (строка items | None, тот_же_продавец)."""
+        tn = norm_text(it.title)
+        if len(tn) < 8:
+            return None, False
+        rows = self.db.q("""SELECT id, price, seller_id, seller_login, brand, size, condition_id
+                            FROM items WHERE title_norm=? AND id<? AND first_seen>=?
+                            ORDER BY id DESC LIMIT 10""", (tn, it.id, now() - 30 * 86400))
+        for r in rows:
+            if it.seller_id and r["seller_id"]:
+                if r["seller_id"] == it.seller_id:
+                    return r, True
+                continue
+            if it.seller_login and r["seller_login"]:
+                if r["seller_login"].lower() == it.seller_login.lower():
+                    return r, True
+                continue
+            # продавец неизвестен (HTML-выдача): требуем длинное название и полное совпадение
+            if len(tn) < 15:
+                continue
+            if norm_text(r["brand"]) != norm_text(it.brand) or norm_text(r["size"]) != norm_text(it.size):
+                continue
+            if r["condition_id"] and it.condition_id and r["condition_id"] != it.condition_id:
+                continue
+            if r["price"] and it.price and abs(it.price - r["price"]) / r["price"] > 0.25:
+                continue
+            return r, False
+        return None, False
+
+    def _was_matched(self, w: Watch, item_id: int) -> bool:
+        return bool(self.db.q1("SELECT 1 FROM watch_items WHERE watch_id=? AND item_id=? "
+                               "AND state='matched'", (w.id, item_id)))
+
+    # ------------------------------------------------------------ глубокая проверка
+    def _wants_deep(self, m: Match) -> bool:
+        mode = self.s["deep_check"]
+        if mode == "all":
+            return True
+        if mode == "deals":
+            return bool(m.score.tier)
+        if mode == "steal":
+            return m.score.tier == "steal"
+        return False
+
+    async def _deep_check(self, m: Match) -> None:
+        """Лучшие находки: читаем страницу вещи (описание, фото, просмотры, статус)."""
+        if not self._wants_deep(m) or not m.item.url:
+            return
+        t = now()
+        self.deep_times = [x for x in self.deep_times if t - x < 3600]
+        if len(self.deep_times) >= int(self.s["deep_checks_per_hour"]):
+            return
+        if now() < self.client.blocked_until:
+            return
+        self.deep_times.append(t)
+        try:
+            info = await self.client.item_page(m.item.url)
+        except Exception as e:  # noqa: BLE001 — необязательная проверка не должна мешать
+            log.info("глубокая проверка %s: %s", m.item.id, e)
+            return
+        it = m.item
+        if info.get("favourites") is not None:
+            it.favourites = info["favourites"]
+        if info.get("views") is not None:
+            it.views = info["views"]
+        if info.get("seller_id") and not it.seller_id:
+            it.seller_id = info["seller_id"]
+        desc = info.get("description") or ""
+        status = info.get("status")
+        if status in ("sold", "reserved"):
+            m.flags.append(status)
+        text = norm_text(desc)
+        if find_terms(FAKE_TERMS, text, synonyms=False) and "fake?" not in m.flags:
+            m.flags.append("fake?")
+        if find_terms(DAMAGE_TERMS, text, synonyms=False) and "damaged" not in m.flags:
+            m.flags.append("damaged")
+        risks = scam_signals(desc, seller_reviews=it.seller_reviews, deal_pct=m.score.deal_pct)
+        if risks:
+            m.flags.append("risk")
+            m.notes.append("⚠️ Осторожно: " + "; ".join(risks))
+        self.db.save_item_page(it.id, info, risks)
+        if m.watch.id:
+            self.db.x("UPDATE watch_items SET flags=? WHERE watch_id=? AND item_id=?",
+                      (json.dumps(m.flags), m.watch.id, it.id))
 
     def _done(self, w: Watch, res: RunResult, ok: bool) -> None:
         if not w.id:

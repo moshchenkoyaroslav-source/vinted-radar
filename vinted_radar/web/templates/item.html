@@ -19,6 +19,16 @@
         <button class="danger" hx-post="/items/{{ it.id }}/block-seller" hx-target="#item-actions" hx-swap="beforeend" hx-confirm="Заблокировать продавца?">🚫 Продавец</button>
       </div>
     </div>
+    {% set risks = it.risk|jsonload %}
+    {% if risks %}<div class="alert bad">⚠️ <b>Осторожно:</b> {{ risks|join('; ') }}</div>{% endif %}
+    {% block ai %}{% endblock %}
+    {% if it.description %}<details class="panel" open><summary><b>Описание</b> <span class="muted">· со страницы {{ it.checked_at|ago }} назад</span></summary>
+      <div class="desc">{{ it.description }}</div></details>
+    {% elif not it.checked_at %}<p class="hint">Описание и все фото появятся после «🔄 Обновить с Vinted» (или автоматически для лучших находок).</p>{% endif %}
+    {% set photos = it.photos|jsonload %}
+    {% if photos|length > 1 %}<div class="panel"><b>Фото</b><div class="gallery">
+      {% for p in photos %}<a href="{{ p }}" target="_blank" rel="noreferrer"><img src="{{ p }}" alt="" loading="lazy"></a>{% endfor %}
+    </div></div>{% endif %}
     {% if price_chart %}<div class="panel"><b>История цены</b>{{ price_chart|safe }}</div>{% endif %}
     {% if likes_chart %}<div class="panel"><b>Лайки</b>{{ likes_chart|safe }}</div>{% endif %}
     <div class="panel"><b>В каких наблюдениях</b>

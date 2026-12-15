@@ -11,6 +11,10 @@ FLAG_LABELS = {
     "fake?": "❓ слова, похожие на фейк — проверьте оригинальность",
     "seller?": "ℹ️ продавец не проверен",
     "hot": "🔥 быстро набирает лайки",
+    "relist": "♻️ похоже, перевыложенное объявление",
+    "cheaper": "📉 подешевело",
+    "reserved": "⏳ уже зарезервировано",
+    "sold": "✅ уже продано",
 }
 
 
@@ -22,7 +26,7 @@ def country_flag(code: str | None) -> str:
 
 def item_caption(it, *, watch_name: str = "", score: dict | None = None,
                  flags: list[str] | None = None, age_s: float | None = None,
-                 header: str = "") -> str:
+                 header: str = "", notes: list[str] | None = None) -> str:
     score = score or {}
     flags = flags or []
     badge = {"steal": "🔥 ", "deal": "💰 "}.get(score.get("tier") or "", "")
@@ -69,8 +73,10 @@ def item_caption(it, *, watch_name: str = "", score: dict | None = None,
     if score.get("margin") is not None:
         lines.append(f"💶 Маржа при перепродаже ≈ {fmt_money(score['margin'])}")
     for f in flags:
-        if f in FLAG_LABELS and f != "hot":
+        if f in FLAG_LABELS and f != "hot" and not (f in ("relist", "cheaper") and header):
             lines.append(FLAG_LABELS[f])
+    for n in notes or []:
+        lines.append(escape(n))
     if watch_name:
         lines.append(f"🔎 {escape(watch_name)}")
     text = "\n".join(lines)

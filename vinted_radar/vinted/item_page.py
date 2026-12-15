@@ -48,5 +48,23 @@ def parse_item_page(page: str) -> dict:
         out["seller_id"] = int(m.group(1))
     m = re.search(r'"description"\s*:\s*"((?:[^"\\]|\\.){0,2000})"', text)
     if m:
-        out["description"] = m.group(1).replace("\\n", "\n")[:2000]
+        out["description"] = _unescape(m.group(1))[:2000]
+    photos: list[str] = []
+    for m in PHOTO_RE.finditer(text.replace("\\/", "/").replace("\\u0026", "&")):
+        url = m.group(0)
+        if url not in photos:
+            photos.append(url)
+    if photos:
+        out["photos"] = photos[:8]
     return out
+
+
+PHOTO_RE = re.compile(r'https://images\d*\.vinted\.net/t/[^"\s\\<>]+?/(?:f800|full_size|f1200)/[^"\s\\<>]+')
+
+
+def _unescape(s: str) -> str:
+    try:
+        import json
+        return json.loads('"' + s + '"')
+    except ValueError:
+        return s.replace("\\n", "\n")

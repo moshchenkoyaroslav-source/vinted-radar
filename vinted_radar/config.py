@@ -31,6 +31,23 @@ DEFAULTS: dict = {
     "keep_days": 60,
     "timezone": "Europe/Berlin",
     "show_photo": True,
+    # --- дополнительные функции
+    "use_synonyms": True,
+    "synonyms": "",                   # «af1 = air force 1; tnf = the north face»
+    "notify_price_drops": True,       # подешевело и теперь подходит / ещё дешевле
+    "rematch_drop_pct": 10,           # «ещё дешевле» для уже присланных, если цена упала на N %
+    "relist_detect": True,            # узнавать перевыложенные объявления
+    "skip_relists": True,             # не присылать повторно перевыложенное (тот же продавец)
+    "deep_check": "steal",            # off | steal | deals | all — читать страницу лучших находок
+    "deep_checks_per_hour": 10,
+    "ai_auto": "off",                 # off | steal | deals — автоматическая AI-оценка
+    "ai_model": "claude-sonnet-5-5",
+    "ai_daily_budget_usd": 0.5,
+    "weekly_report_day": 6,           # 0 = понедельник … 6 = воскресенье, -1 = выкл.
+    "weekly_report_hour": 19,
+    "backup_to_telegram": True,       # раз в неделю присылать копию базы в Telegram
+    "health_alerts": True,            # тревога: перегрев Pi, мало места
+    "seller_watch_interval_min": 30,
 }
 
 

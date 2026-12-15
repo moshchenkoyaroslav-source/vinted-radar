@@ -145,7 +145,8 @@ class TelegramService:
                         watch_id: int | None = None) -> int:
         text = item_caption(it, watch_name=payload.get("watch_name", ""),
                             score=payload.get("score"), flags=payload.get("flags"),
-                            age_s=payload.get("age_s"), header=payload.get("header", ""))
+                            age_s=payload.get("age_s"), header=payload.get("header", ""),
+                            notes=payload.get("notes"))
         kb = self._item_kb(it, watch_id)
         try:
             if it.photo and self.app.settings["show_photo"]:

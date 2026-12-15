@@ -22,6 +22,8 @@ class FakeClient:
         self.last_source = "html"
         self.calls = []
         self.raise_exc = None
+        self.item_pages = []
+        self.page_info = {}
 
     async def search(self, w, page=1):
         self.calls.append(page)
@@ -31,6 +33,10 @@ class FakeClient:
 
     async def search_html(self, w, page=1):
         return []
+
+    async def item_page(self, url):
+        self.item_pages.append(url)
+        return dict(self.page_info)
 
     async def user(self, uid):
         return {"id": uid, "login": f"u{uid}", "feedback_reputation": 0.9, "feedback_count": 3,

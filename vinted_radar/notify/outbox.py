@@ -55,7 +55,8 @@ class Notifier:
 
     async def enqueue_match(self, m) -> None:
         payload = {"watch_name": m.watch.name, "score": asdict(m.score), "flags": m.flags,
-                   "age_s": m.age_s}
+                   "age_s": m.age_s, "header": getattr(m, "header", ""),
+                   "notes": getattr(m, "notes", [])}
         deliver = m.watch.deliver
         for chat in self.db.chats():
             self._insert(chat, "item", m.item.id, m.watch.id, payload,
