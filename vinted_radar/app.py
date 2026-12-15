@@ -248,6 +248,12 @@ class App:
         pending = self.db.q1("SELECT COUNT(*) FROM outbox WHERE status='pending'")[0]
         digest = self.db.q1("SELECT COUNT(*) FROM outbox WHERE status='digest'")[0]
         lines.append(f"Очередь: {pending} к отправке, {digest} в дайджесте")
+        waiting = self.db.q1("SELECT COUNT(*) FROM watch_items WHERE state='pending'")[0]
+        if waiting:
+            lines.append(f"⏳ Ждут проверки продавца: {waiting} (лимит "
+                         f"{self.settings['seller_lookups_per_run']} профилей за опрос)")
+        if self.settings["seller_countries"]:
+            lines.append(f"📍 Только продавцы из: {escape(str(self.settings['seller_countries']))}")
         if self.settings["quiet_hours"]:
             lines.append(f"🌙 Тихие часы: {self.settings['quiet_hours']}")
         from .health import health_line

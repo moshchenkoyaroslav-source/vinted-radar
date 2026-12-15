@@ -72,7 +72,41 @@ def parse_item_page(page: str) -> dict:
     m = re.search(r'<meta property="og:image" content="([^"]+)"', page)
     if m and m.group(1).startswith("https://"):
         out["photo"] = html.unescape(m.group(1))
+    _summary(text, out)
     return out
+
+
+# Блок «summary» справа от фото: заголовок, затем строка «размер · состояние · бренд · загружено»
+SUMMARY_RE = re.compile(
+    r'"style"\s*:\s*"title"\s*,\s*"type"\s*:\s*"text"\s*,\s*"value"\s*:\s*"((?:[^"\\]|\\.)*)"'
+    r'\s*\}\s*\]\s*,\s*"max_lines"\s*:\s*\d+\s*\}\s*,\s*\{\s*"elements"\s*:\s*\[(.{0,3000}?)\]\s*,'
+    r'\s*"max_lines"', re.S)
+BODY_TEXT_RE = re.compile(r'\{\s*"style"\s*:\s*"body"\s*,\s*"type"\s*:\s*"text"\s*,\s*'
+                          r'"value"\s*:\s*"((?:[^"\\]|\\.)*)"\s*\}')
+
+
+def _summary(text: str, out: dict) -> None:
+    """Размер и состояние со страницы вещи (нужны, когда вещи нет в выдаче, например для /sell)."""
+    from .models import condition_id
+    m = SUMMARY_RE.search(text)
+    if not m:
+        return
+    if not out.get("title"):
+        title = _unescape(m.group(1)).strip()
+        sm = SIZE_SUFFIX.search(title)
+        if sm:
+            out.setdefault("size", sm.group(1).strip())
+            title = title[:sm.start()].strip()
+        out["title"] = title
+    values = [_unescape(v).strip() for v in BODY_TEXT_RE.findall(m.group(2))]
+    for i, v in enumerate(values[:3]):
+        cid = condition_id(v)
+        if cid is not None:
+            out.setdefault("condition", v)
+            out.setdefault("condition_id", cid)
+            break
+        if i == 0 and v and len(v) <= 20 and not out.get("size"):
+            out["size"] = v
 
 
 # «Carhartt Detroit Jacket - Größe L» — размер в заголовке страницы на разных языках

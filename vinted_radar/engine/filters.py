@@ -30,6 +30,7 @@ class Verdict:
     reasons: list[str] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
     needs_seller: bool = False
+    missing: list[str] = field(default_factory=list)   # чего не знаем о продавце: country, rating…
 
     def reject(self, reason: str) -> None:
         self.ok = False
@@ -171,6 +172,7 @@ def _seller_rules(v: Verdict, item: Item, w: Watch, countries: list[str], skip_h
     if rating_rules:
         if not known:
             v.needs_seller = True
+            v.missing.append("rating")
         else:
             if w.seller_min_rating is not None and (item.seller_rating or 0) < w.seller_min_rating:
                 v.reject(f"рейтинг продавца {item.seller_rating or 0:.1f} < {w.seller_min_rating:g}")
@@ -182,6 +184,7 @@ def _seller_rules(v: Verdict, item: Item, w: Watch, countries: list[str], skip_h
     if countries:
         if not country:
             v.needs_seller = True
+            v.missing.append("country")
         elif country not in countries:
             v.reject(f"продавец из другой страны ({country})")
     if skip_holiday and extra.get("seller_holiday"):
@@ -190,5 +193,6 @@ def _seller_rules(v: Verdict, item: Item, w: Watch, countries: list[str], skip_h
         last = extra.get("seller_last_login")
         if not last:
             v.needs_seller = True
+            v.missing.append("last_login")
         elif now() - float(last) > max_offline_days * 86400:
             v.reject(f"продавец не заходил {(now() - float(last)) / 86400:.0f} дн.")

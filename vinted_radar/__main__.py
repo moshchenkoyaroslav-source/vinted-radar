@@ -96,6 +96,19 @@ def cmd_diagnose(a) -> None:
     asyncio.run(go())
 
 
+def cmd_doctor(a) -> None:
+    from .app import App
+    from .config import load_env
+    from .doctor import report, run_checks
+    env = load_env()
+    token, env.telegram_token = env.telegram_token, ""   # бота не запускаем, токен только проверим
+    app = App(env)
+    app.env.telegram_token = token
+    text, code = report(asyncio.run(run_checks(app, vinted=not a.no_vinted)))
+    print(text)
+    sys.exit(code)
+
+
 def cmd_capture(a) -> None:
     from .capture import main
     main()
@@ -229,6 +242,10 @@ def main(argv=None) -> None:
     s = sub.add_parser("diagnose", help="проверить доступ к Vinted")
     s.add_argument("query", nargs="?", default="carhartt")
     s.set_defaults(fn=cmd_diagnose)
+
+    s = sub.add_parser("doctor", help="самопроверка установки: Telegram, Vinted, модель, диск, обновления")
+    s.add_argument("--no-vinted", action="store_true", help="не делать запрос к Vinted")
+    s.set_defaults(fn=cmd_doctor)
 
     s = sub.add_parser("capture", help="сохранить образцы ответов Vinted (fixtures.zip)")
     s.set_defaults(fn=cmd_capture)

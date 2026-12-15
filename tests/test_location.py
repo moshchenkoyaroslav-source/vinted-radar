@@ -100,7 +100,8 @@ def test_poller_only_german_sellers(db):
     assert payload["watch_name"]
 
 
-def test_lookup_limit_marks_unknown(db):
+def test_unverified_seller_waits_instead_of_sending(db):
+    """Лимит запросов кончился — находка ждёт проверки продавца, а не приходит наугад."""
     s, client, sender, notifier, poller, w = setup(db)
     s.set("seller_countries", "DE")
     s.set("seller_lookups_per_run", 1)
@@ -108,8 +109,59 @@ def test_lookup_limit_marks_unknown(db):
     run(poller.run_watch(db.watch(w.id)))
     client.pages[1] = [mk(102), mk(101), mk(100)]
     res = run(poller.run_watch(db.watch(w.id)))
-    flags = {m.item.id: m.flags for m in res.matched}
-    assert "seller?" in flags[101] and "seller?" not in flags[102]   # второй не успели проверить
+    assert [m.item.id for m in res.matched] == [102] and res.pending == 1
+    assert db.pending_items(w.id).keys() == {101}
+    run(notifier.flush())
+    assert [x[1] for x in sender.items] == [102]
+    # следующий проход: 101 уже не на первой странице — проверяем её по базе
+    client.pages[1] = [mk(103, title="Carhartt Hoodie", price=30)] + client.pages[1][:1]
+    s.set("seller_lookups_per_run", 2)
+    res = run(poller.run_watch(db.watch(w.id)))
+    assert sorted(m.item.id for m in res.matched) == [101, 103] and res.pending == 0
+    assert res.matched[0].item.id == 103                       # порядок — свежие первыми
+    assert not db.pending_items(w.id)
+    run(notifier.flush())
+    assert sorted(x[1] for x in sender.items) == [101, 102, 103]
+
+
+def test_wait_timeout(db):
+    s, client, sender, notifier, poller, w = setup(db)
+    s.set("seller_lookups_per_run", 0)                         # профили вообще не запрашиваем
+    s.set("seller_countries", "DE")
+    client.pages[1] = [mk(100)]
+    run(poller.run_watch(db.watch(w.id)))
+    client.pages[1] = [mk(101), mk(100)]
+    assert run(poller.run_watch(db.watch(w.id))).pending == 1
+    db.x("UPDATE watch_items SET created_at = created_at - 7200 WHERE item_id=101")
+    res = run(poller.run_watch(db.watch(w.id)))
+    assert not res.matched and "не успел проверить" in res.rejected[0][1]   # страна — не шлём
+    # правило про рейтинг (не страна): по истечении ожидания приходит с пометкой
+    s2, client2, sender2, notifier2, poller2, w2 = setup(db, seller_min_reviews=1)
+    s2.set("seller_countries", "")
+    client2.pages[1] = [mk(200)]
+    run(poller2.run_watch(db.watch(w2.id)))
+    client2.pages[1] = [mk(201), mk(200)]
+    run(poller2.run_watch(db.watch(w2.id)))
+    db.x("UPDATE watch_items SET created_at = created_at - 7200 WHERE item_id=201")
+    res = run(poller2.run_watch(db.watch(w2.id)))
+    assert [m.item.id for m in res.matched] == [201] and "seller?" in res.matched[0].flags
+
+
+def test_lookups_go_to_best_deals_first(db):
+    s, client, sender, notifier, poller, w = setup(db)
+    s.set("seller_countries", "DE")
+    s.set("seller_lookups_per_run", 1)
+    s.set("median_min_count", 5)
+    pc = ProfileClient(client, {})
+    pc.profiles = {i % 7 + 1: {"country_iso_code": "DE"} for i in range(300)}
+    client.user = pc.user
+    client.pages[1] = [mk(i, price=50.0) for i in range(100, 110)]
+    run(poller.run_watch(db.watch(w.id)))
+    # 202 — свежее, но обычной цены; 201 — старше, но вдвое дешевле рынка
+    client.pages[1] = [mk(202, price=49.0), mk(201, price=20.0)] + client.pages[1]
+    res = run(poller.run_watch(db.watch(w.id)))
+    assert [m.item.id for m in res.matched] == [201] and pc.asked == [201 % 7 + 1]
+    assert db.pending_items(w.id).keys() == {202}
 
 
 def test_city_on_card_without_country_filter(db):

@@ -407,6 +407,7 @@ async def _import_item(app, iid: int, url: str) -> None:
     info = await app.client.item_page(url)
     it = Item(id=iid, title=info.get("title") or "", url=url.split("?")[0], brand=info.get("brand"),
               size=info.get("size"), price=info.get("price"), photo=info.get("photo"),
+              condition=info.get("condition"), condition_id=info.get("condition_id"),
               seller_id=info.get("seller_id"), source="page").finalize()
     app.db.upsert_item(it)
     app.db.save_item_page(iid, info)

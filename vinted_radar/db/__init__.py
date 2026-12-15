@@ -325,10 +325,17 @@ class Database:
 
     def add_watch_item(self, wid: int, iid: int, state: str, reason: str | None = None,
                        flags: list[str] | None = None, deal_pct: float | None = None,
-                       tier: str | None = None, median: float | None = None) -> None:
+                       tier: str | None = None, median: float | None = None,
+                       created_at: float | None = None) -> None:
         self.x("""INSERT OR REPLACE INTO watch_items(watch_id, item_id, state, reason, flags,
                   deal_pct, tier, median, created_at) VALUES(?,?,?,?,?,?,?,?,?)""",
-               (wid, iid, state, reason, json.dumps(flags or []), deal_pct, tier, median, now()))
+               (wid, iid, state, reason, json.dumps(flags or []), deal_pct, tier, median,
+                created_at or now()))
+
+    def pending_items(self, wid: int) -> dict[int, float]:
+        """Находки, которые ждут проверки продавца: id → с какого времени ждут."""
+        return {r[0]: r[1] for r in self.q(
+            "SELECT item_id, created_at FROM watch_items WHERE watch_id=? AND state='pending'", (wid,))}
 
     def item(self, iid: int) -> sqlite3.Row | None:
         return self.q1("SELECT * FROM items WHERE id=?", (iid,))

@@ -42,6 +42,7 @@ class RunResult:
     seeded: bool = False
     error: str | None = None
     source: str | None = None
+    pending: int = 0               # ждут проверки продавца (кончился лимит запросов)
 
 
 class Poller:
@@ -179,8 +180,16 @@ class Poller:
             uniq.setdefault(it.id, it)
         items = list(uniq.values())
         known = self.db.known_item_ids(w.id, list(uniq))
+        pending = self.db.pending_items(w.id) if w.id and seeded and not dry_run else {}
         new_items = [it for it in items if it.id not in known]
         res.new = len(new_items)
+        # ждущие проверки продавца: те, что есть в выдаче, и те, что уже ушли из первой страницы
+        new_items += [it for it in items if it.id in pending]
+        for iid in list(pending)[:30]:
+            if iid not in uniq:
+                it = self.db.item_obj(iid)
+                if it is not None and (self.db.item(iid)["status"] or "active") == "active":
+                    new_items.append(it)
 
         block = self.db.blocklist()
         hidden = self.db.hidden_ids()
@@ -214,11 +223,23 @@ class Poller:
                     return res
 
         relists = bool(self.s["relist_detect"])
-        for it in sorted(new_items, key=lambda x: -x.id):
+        wait = float(self.s["seller_wait_min"] or 0) * 60
+        for it in self._lookup_order(w, new_items, budget):
             age = self.clock.age_seconds(it.id)
-            if not dry_run:
+            if not dry_run and it.id not in pending:
                 self.db.upsert_item(it, age)
             verdict, sc = await self._judge(w, it, block, hidden, age, budget)
+            if verdict.ok and verdict.needs_seller and w.id and not dry_run:
+                since = pending.get(it.id) or now()
+                if now() - since < wait:
+                    # лимит запросов к профилям кончился — не шлём, пока не узнаем продавца
+                    self.db.add_watch_item(w.id, it.id, "pending", "ждёт проверки продавца",
+                                           verdict.flags, sc.deal_pct, sc.tier, sc.median,
+                                           created_at=since)
+                    res.pending += 1
+                    continue
+                if "country" in verdict.missing:
+                    verdict.reject("страну продавца не успел проверить")
             header = ""
             if relists:
                 prev, same_seller = self.find_relist(it)
@@ -241,6 +262,7 @@ class Poller:
                 if not dry_run:
                     self.db.add_watch_item(w.id, it.id, "rejected", reason, verdict.flags,
                                            sc.deal_pct, sc.tier, sc.median)
+        res.matched.sort(key=lambda m: -m.item.id)          # свежие первыми, как в выдаче
         if not dry_run:
             for m in res.matched:
                 await self._deep_check(m)
@@ -259,6 +281,18 @@ class Poller:
         return await self.client.search(w, page)
 
     # ------------------------------------------------------------ решение по объявлению
+    def _lookup_order(self, w: Watch, items: list[Item], budget: dict) -> list[Item]:
+        """Порядок разбора новых вещей. Если запросов к профилям продавцов меньше, чем вещей,
+        тратим их на самые выгодные: сначала большая скидка к рынку, потом свежие."""
+        order = sorted(items, key=lambda x: -x.id)
+        if len(order) < 2 or budget["lookups"] <= 0:
+            return order
+        prio = {}
+        for it in order:
+            d = self.scorer.score(it, w).deal_pct
+            prio[it.id] = d if d is not None else -1e9
+        return sorted(order, key=lambda x: (-prio[x.id], -x.id))
+
     def _seller_opts(self) -> dict:
         return {"countries": parse_countries(self.s["seller_countries"]),
                 "skip_holiday": bool(self.s["skip_seller_holiday"]),

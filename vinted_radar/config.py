@@ -20,6 +20,7 @@ DEFAULTS: dict = {
     "skip_seller_holiday": True,      # продавец в режиме отпуска — не присылать
     "seller_max_offline_days": 0,     # не заходил на Vinted дольше N дней — не присылать (0 — не важно)
     "seller_info_on_cards": True,     # узнавать город и страну продавца для присылаемых находок
+    "seller_wait_min": 60,            # находка ждёт проверки продавца (лимит запросов) до N минут
     "quiet_hours": "",                # "23:00-07:00"
     "quiet_mode": "hold",             # hold | silent | drop
     "digest_every_h": 3,

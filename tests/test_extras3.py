@@ -392,3 +392,23 @@ def test_item_page_title_brand_size_photo():
     assert info["title"] == "Carhartt Detroit Jacket Braun" and info["size"] == "L"
     assert info["brand"] == "Carhartt" and info["price"] == 64.9
     assert info["photo"].startswith("https://images1.vinted.net/")
+
+
+def test_item_page_summary_size_and_condition():
+    """Блок summary (как на vinted.de, 12.2026): размер и состояние, даже если их нет в og:title."""
+    summary = ('{"data":{"item_id":"1","lines":[{"elements":[{"style":"title","type":"text",'
+               '"value":"Carhartt jas"}],"max_lines":4},{"elements":[{"style":"body","type":"text",'
+               '"value":"M"},{"style":"body","type":"text","value":"Sehr gut"},{"code":"summary_brand",'
+               '"id":"362","style":"body","type":"navigational","url":"/brand/362-carhartt",'
+               '"value":"Carhartt"},{"style":"body","type":"text","value":"Hochgeladen 1 h"}],'
+               '"max_lines":4}]},"exposures":[],"name":"summary","section":"sidebar"}')
+    page = ('<html><head><meta property="og:title" content="Carhartt jas | Vinted"></head><body>'
+            '<script>self.__next_f.push([1,"' + summary.replace('"', '\\"') + '"])</script></body></html>')
+    info = parse_item_page(page)
+    assert info["title"] == "Carhartt jas" and info["size"] == "M"
+    assert info["condition"] == "Sehr gut" and info["condition_id"] == 2
+    # без размера (сумка): первым идёт состояние
+    page2 = page.replace('{\\"style\\":\\"body\\",\\"type\\":\\"text\\",\\"value\\":\\"M\\"},', '')
+    assert page2 != page
+    info = parse_item_page(page2)
+    assert "size" not in info and info["condition_id"] == 2
