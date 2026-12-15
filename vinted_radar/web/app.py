@@ -31,7 +31,9 @@ from ..notify.formatter import country_flag
 from ..util import fmt_money, human_age, median, now
 from ..vinted.errors import VintedError
 from ..vinted.models import CONDITIONS
+from ..vinted import catalogs
 from ..vinted.url_parser import UrlError, parse_vinted_url
+from . import choices
 from .auth import hash_password, verify_password
 from .charts import bars, step_line
 
@@ -101,6 +103,9 @@ SETTING_LABELS = {
     "stock_stale_days": ("Склад: напоминать через N дней", "о вещах, которые не продаются; 0 — выкл."),
     "requests_per_hour_warn": ("Предупреждать, если запросов в час больше",
                                "оценка по интервалам наблюдений; меньше — безопаснее"),
+    "auto_update": ("Обновления с GitHub", "раз в день проверять новую версию; «самому» — "
+                    "обновится и перезапустится, при сбое вернёт прежнюю"),
+    "auto_update_hour": ("Проверять обновления в", "для «обновляться самому» лучше ночью, например 04:00"),
 }
 
 
@@ -127,8 +132,32 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
     env.globals["DELIVER_MODES"] = DELIVER_MODES
     env.globals["MODE_LABEL"] = {"instant": "🔔 сразу", "silent": "🔕 без звука",
                                  "digest": "🗞 дайджест", "off": "⛔ не слать"}
+    env.globals["C"] = choices
+    env.globals["catalog_label"] = catalogs.label
+    env.filters["catalog_labels"] = lambda ids: {str(i): catalogs.label(i) for i in ids or []}
+    env.filters["tojson_attr"] = lambda v: json.dumps(v, ensure_ascii=False)
     app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
     brand_cache: dict[str, tuple[float, list]] = {}
+    facet_cache: dict[str, tuple[float, list]] = {}
+    FACETS = {"color": "цвета", "material": "материалы"}
+
+    def form_hints() -> dict:
+        """Подсказки для формы из уже виденных объявлений — без запросов к Vinted."""
+        since = now() - 30 * 86400
+        brands = choices.popular_brands()
+        seen = {b.lower() for b in brands}
+        for r in db.q("SELECT MIN(brand) b, COUNT(*) n FROM items WHERE brand IS NOT NULL "
+                      "AND brand != '' AND first_seen > ? GROUP BY norm(brand) "
+                      "ORDER BY n DESC LIMIT 12", (since,)):
+            if r["b"].lower() not in seen:
+                brands.append(r["b"])
+                seen.add(r["b"].lower())
+        std = {v for _, vals in choices.SIZE_GROUPS for v in vals}
+        sizes = [r["s"] for r in db.q(
+            "SELECT size s, COUNT(*) n FROM items WHERE size IS NOT NULL AND size != '' "
+            "AND first_seen > ? GROUP BY size HAVING n >= 3 ORDER BY n DESC LIMIT 12", (since,))
+            if r["s"] not in std]
+        return {"brands": brands, "sizes": sizes}
 
     # ================================================================ доступ
     @app.middleware("http")
@@ -407,12 +436,12 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
                 w.interval_min = float(settings["default_interval_min"])
             except UrlError as e:
                 note = str(e)
-        return page(request, "watch_form.html", w=w, note=note, nav="watches")
+        return page(request, "watch_form.html", w=w, note=note, nav="watches", hints=form_hints())
 
     @app.get("/watches/{wid}/edit", response_class=HTMLResponse)
     async def watch_edit(request: Request, wid: int):
         w = db.watch(wid)
-        return page(request, "watch_form.html", w=w, note=None, nav="watches")
+        return page(request, "watch_form.html", w=w, note=None, nav="watches", hints=form_hints())
 
     async def _form_watch(request: Request) -> Watch:
         f = await request.form()
@@ -439,7 +468,7 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
         w = await _form_watch(request)
         if not w.is_searchable():
             return page(request, "watch_form.html", w=w, note="Укажите текст поиска, бренд (id) или "
-                        "категорию — иначе искать нечего.", nav="watches")
+                        "категорию — иначе искать нечего.", nav="watches", hints=form_hints())
         db.save_watch(w)
         ctx.poller.wake.set()
         return RedirectResponse("/watches", status_code=303)
@@ -533,7 +562,7 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
         elif show == "stock":
             view = [v for v in view if v["state"] != "sold"]
         return page(request, "deals.html", rows=view, s=summ, show=show, labels=STATE_LABEL,
-                    stale_days=stale_days, total=len(rows),
+                    stale_days=stale_days, total=len(rows), brand_hints=form_hints()["brands"],
                     by_brand=sorted(by_brand.items(), key=lambda x: -x[1][1]))
 
     @app.post("/deals/save")
@@ -771,10 +800,31 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
     # ---------------------------------------------------------------- настройки
     @app.get("/settings", response_class=HTMLResponse)
     async def settings_page(request: Request, saved: int = 0):
+        from ..ops import git_version
         return page(request, "settings.html", values=settings.all(), labels=SETTING_LABELS,
                     defaults=DEFAULTS, saved=saved, pairing=db.secret("pairing_code", 4),
                     api_token=db.secret("api_token", 24), chats=db.q("SELECT * FROM chats"),
-                    telegram=bool(ctx.telegram))
+                    telegram=bool(ctx.telegram), version=git_version())
+
+    @app.post("/settings/update/check", response_class=HTMLResponse)
+    async def update_check(request: Request):
+        from ..ops import check_updates
+        info = await check_updates()
+        if not info["ok"]:
+            return templates.TemplateResponse(request, "_update.html", {"error": info["error"]})
+        return templates.TemplateResponse(request, "_update.html", {"info": info})
+
+    @app.post("/settings/update/apply", response_class=HTMLResponse)
+    async def update_apply(request: Request):
+        from ..ops import apply_update
+        res = await apply_update(data_dir=ctx.env.data_dir)
+        if not res["ok"]:
+            return templates.TemplateResponse(request, "_update.html",
+                                              {"error": res["error"], "log": res.get("log")})
+        db.log_event("info", "update", f"обновлено из веб-интерфейса до {res['version']}")
+        ctx.request_restart(3.0)
+        return templates.TemplateResponse(request, "_update.html",
+                                          {"done": res["version"], "log": res.get("log")})
 
     @app.post("/settings/save")
     async def settings_save(request: Request):
@@ -964,6 +1014,34 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
         except Exception as e:  # noqa: BLE001
             return JSONResponse({"error": str(e)}, status_code=502)
         brand_cache[q] = (now(), res)
+        return res
+
+    @app.get("/api/catalogs")
+    async def api_catalogs(q: str = "", ids: str = ""):
+        """Категории по названию (по-немецки или по-русски) или подписи для списка id."""
+        if ids:
+            return [{"id": int(i), "label": catalogs.label(i)}
+                    for i in ids.replace(";", ",").split(",") if i.strip().isdigit()]
+        return catalogs.search(q, 12)
+
+    @app.get("/api/facets/{code}")
+    async def api_facets(code: str):
+        """Цвета и материалы Vinted для выбора кликом. Кэш 7 дней — 1 запрос в неделю."""
+        if code not in FACETS:
+            return JSONResponse({"error": "неизвестный фильтр"}, status_code=404)
+        hit = facet_cache.get(code) or tuple(db.get_setting(f"cache_facets_{code}") or ())
+        if hit and now() - hit[0] < 7 * 86400 and hit[1]:
+            facet_cache[code] = (hit[0], hit[1])
+            return hit[1]
+        try:
+            res = await ctx.client.facets(code)
+        except Exception as e:  # noqa: BLE001
+            if hit and hit[1]:
+                return hit[1]                   # старый список лучше, чем ничего
+            return JSONResponse({"error": f"Vinted не отдал {FACETS[code]}: {e}"}, status_code=502)
+        if res:
+            facet_cache[code] = (now(), res)
+            db.set_setting(f"cache_facets_{code}", [now(), res])
         return res
 
     @app.post("/api/score")

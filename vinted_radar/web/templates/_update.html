@@ -1,0 +1,13 @@
+{% if error %}<p class="err">⚠️ {{ error }}</p>
+{% elif done %}<p class="ok">✅ Обновлено до {{ done }}. Перезапускаюсь — обновите страницу через полминуты.</p>
+{% if log %}<pre class="log">{{ log }}</pre>{% endif %}
+{% elif info %}
+  {% if not info.commits %}<p class="ok">✅ Уже последняя версия ({{ info.current }}, ветка {{ info.branch }}).</p>
+  {% else %}
+  <p>🆕 Доступно обновлений: {{ info.commits|length }} ({{ info.current }} → {{ info.remote }})</p>
+  <ul class="hint">{% for c in info.commits[:10] %}<li>{{ c[8:] if c|length > 8 else c }}</li>{% endfor %}</ul>
+  {% if info.dirty %}<p class="err">На этом устройстве есть локальные правки в коде — обновление может не пройти.</p>{% endif %}
+  <button class="primary" hx-post="/settings/update/apply" hx-target="#update-box" hx-indicator="#upd-spin"
+          hx-confirm="Обновить и перезапустить радар?">⬆️ Обновить и перезапустить <span class="spin" id="upd-spin">⏳</span></button>
+  {% endif %}
+{% endif %}

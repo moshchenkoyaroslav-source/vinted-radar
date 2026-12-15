@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import re
 import sys
+import time
 from collections import deque
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -104,10 +106,14 @@ async def check_updates(root: str = ROOT) -> dict:
             "commits": [x for x in log_out.splitlines() if x.strip()], "dirty": bool(dirty.strip())}
 
 
-async def apply_update(root: str = ROOT) -> dict:
-    """git pull --ff-only и, если поменялись зависимости, pip install. {ok, log, version}."""
+async def apply_update(root: str = ROOT, data_dir: str | None = None) -> dict:
+    """git pull --ff-only и, если поменялись зависимости, pip install. {ok, log, version}.
+
+    С data_dir запоминает прежнюю версию: если новая не запустится 3 раза подряд,
+    deploy/guard.sh (systemd, перед каждым запуском) вернёт прежнюю."""
     req = os.path.join(root, "requirements.txt")
     before = _file_hash(req)
+    _, old_full = await run("git", "rev-parse", "HEAD", cwd=root)
     code, out = await run("git", "pull", "--ff-only", timeout=120, cwd=root)
     log = ["$ git pull --ff-only", out[-800:]]
     if code:
@@ -120,7 +126,60 @@ async def apply_update(root: str = ROOT) -> dict:
         if code:
             return {"ok": False, "log": "\n".join(log), "error": "pip install не удался"}
     _, ver = await run("git", "rev-parse", "--short", "HEAD", cwd=root)
+    if data_dir and re.fullmatch(r"[0-9a-f]{7,40}", old_full or "") and not ver.startswith(old_full[:7]):
+        mark_pending(data_dir, old_full, ver)
     return {"ok": True, "log": "\n".join(log), "version": ver}
+
+
+# ================================================================ откат неудачного обновления
+PENDING = "update_pending.json"          # обновились, но новая версия ещё не подтвердила, что жива
+ATTEMPTS = "update_attempts"             # сколько раз systemd запускал её (считает guard.sh)
+ROLLED_BACK = "update_rolled_back.json"  # guard.sh вернул прежнюю версию
+HEALTHY_AFTER_S = 90                     # столько секунд без падения — обновление удалось
+
+
+def mark_pending(data_dir: str, old: str, new: str) -> None:
+    os.makedirs(data_dir, exist_ok=True)
+    with open(os.path.join(data_dir, PENDING), "w", encoding="utf-8") as f:
+        json.dump({"from": old, "to": new, "ts": time.time()}, f)
+    _remove(os.path.join(data_dir, ATTEMPTS))
+
+
+def _read_json(path: str) -> dict | None:
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {}
+
+
+def _remove(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def confirm_update(data_dir: str) -> dict | None:
+    """Новая версия проработала HEALTHY_AFTER_S — снять пометку. Вернёт {from, to} или None."""
+    info = _read_json(os.path.join(data_dir, PENDING))
+    if info is None:
+        return None
+    _remove(os.path.join(data_dir, PENDING))
+    _remove(os.path.join(data_dir, ATTEMPTS))
+    return info
+
+
+def take_rollback_note(data_dir: str) -> dict | None:
+    """Если guard.sh откатил обновление — {from, to, ...} (и пометка снимается)."""
+    path = os.path.join(data_dir, ROLLED_BACK)
+    info = _read_json(path)
+    if info is not None:
+        _remove(path)
+    return info
 
 
 def git_version(root: str = ROOT) -> str:

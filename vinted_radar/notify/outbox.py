@@ -60,9 +60,29 @@ class Notifier:
                    "notes": getattr(m, "notes", [])}
         deliver = m.watch.deliver
         for chat in self.db.chats():
+            if self._merge_duplicate(chat, m, deliver):
+                continue
             self._insert(chat, "item", m.item.id, m.watch.id, payload,
                          "digest" if deliver == "digest" else "pending", deliver == "silent")
         self.wake.set()
+
+    def _merge_duplicate(self, chat, m, deliver: str) -> bool:
+        """Вещь уже подошла под другое наблюдение — вторую карточку не шлём.
+        Если первая ещё не ушла, в ней будут названия обоих наблюдений."""
+        other = self.db.q1("SELECT id, status, payload FROM outbox WHERE chat_id=? AND kind='item' "
+                           "AND item_id=? AND watch_id IS NOT ? AND created_at > ? "
+                           "ORDER BY id DESC LIMIT 1", (chat, m.item.id, m.watch.id, now() - 7 * 86400))
+        if not other:
+            return False
+        if other["status"] in ("pending", "digest"):
+            p = json.loads(other["payload"] or "{}")
+            names = p.get("watch_name") or ""
+            if m.watch.name and m.watch.name not in names.split(" + "):
+                p["watch_name"] = f"{names} + {m.watch.name}" if names else m.watch.name
+            status = "pending" if other["status"] == "digest" and deliver != "digest" else other["status"]
+            self.db.x("UPDATE outbox SET payload=?, status=? WHERE id=?",
+                      (json.dumps(p, ensure_ascii=False), status, other["id"]))
+        return True
 
     async def enqueue_event(self, kind: str, item_id: int, watch_id: int | None, text: str,
                             unique: bool = True) -> None:

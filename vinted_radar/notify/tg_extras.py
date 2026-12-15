@@ -378,7 +378,7 @@ def register_extras(svc) -> None:  # noqa: C901 — регистрация об�
         from ..ops import apply_update
         await cb.answer("Обновляю…")
         await edit(cb.message, "⬆️ Обновляю: git pull и зависимости (до нескольких минут)…")
-        res = await apply_update()
+        res = await apply_update(data_dir=app.env.data_dir)
         if not res["ok"]:
             await edit(cb.message, "⚠️ " + escape(res["error"]) + "\n<pre>"
                        + escape(res["log"][-1500:]) + "</pre>")

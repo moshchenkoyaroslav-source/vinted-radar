@@ -16,16 +16,17 @@
   <a class="btn sm {{ 'primary' if show == key }}" href="/deals?show={{ key }}">{{ label }}</a>
 {% endfor %}
 </div>
+<datalist id="brand-list">{% for b in brand_hints %}<option value="{{ b }}">{% endfor %}</datalist>
 <details class="panel" {{ 'open' if not total }}><summary><b>+ Записать покупку</b></summary>
 <form method="post" action="/deals/save" class="grid form" style="margin-top:8px">
   <div><label>Вещь</label><input name="title" required></div>
-  <div><label>Бренд</label><input name="brand"></div>
-  <div><label>Куплено за, €</label><input name="bought_price"></div>
+  <div><label>Бренд</label><input name="brand" list="brand-list" autocomplete="off"></div>
+  <div><label>Куплено за, €</label><input name="bought_price" inputmode="decimal"></div>
   <div><label>Дата покупки</label><input type="date" name="bought_at"></div>
-  <div><label>Расходы (доставка, химчистка), €</label><input name="costs"></div>
-  <div><label>Выставлено за, €</label><input name="listed_price"></div>
+  <div><label>Расходы (доставка, химчистка), €</label><input name="costs" inputmode="decimal"></div>
+  <div><label>Выставлено за, €</label><input name="listed_price" inputmode="decimal"></div>
   <div><label>Ссылка на ваше объявление</label><input name="listing_url" placeholder="https://www.vinted.de/items/…"></div>
-  <div><label>Продано за, €</label><input name="sold_price"></div>
+  <div><label>Продано за, €</label><input name="sold_price" inputmode="decimal"></div>
   <div><label>Дата продажи</label><input type="date" name="sold_at"></div>
   <div><label>Заметка</label><input name="note"></div>
   <div><button class="primary">Сохранить</button></div>
@@ -51,14 +52,14 @@
     <form method="post" action="/deals/save" class="grid form" style="min-width:320px">
       <input type="hidden" name="id" value="{{ r.id }}">
       <div><label>Вещь</label><input name="title" value="{{ r.title or '' }}"></div>
-      <div><label>Бренд</label><input name="brand" value="{{ r.brand or '' }}"></div>
-      <div><label>Куплено за</label><input name="bought_price" value="{{ r.bought_price if r.bought_price is not none else '' }}"></div>
+      <div><label>Бренд</label><input name="brand" value="{{ r.brand or '' }}" list="brand-list" autocomplete="off"></div>
+      <div><label>Куплено за</label><input name="bought_price" inputmode="decimal" value="{{ r.bought_price if r.bought_price is not none else '' }}"></div>
       <div><label>Дата покупки</label><input type="date" name="bought_at" value="{{ r.bought_at|isodate }}"></div>
-      <div><label>Расходы</label><input name="costs" value="{{ r.costs if r.costs is not none else '' }}"></div>
-      <div><label>Выставлено за</label><input name="listed_price" value="{{ r.listed_price if r.listed_price is not none else '' }}"></div>
+      <div><label>Расходы</label><input name="costs" inputmode="decimal" value="{{ r.costs if r.costs is not none else '' }}"></div>
+      <div><label>Выставлено за</label><input name="listed_price" inputmode="decimal" value="{{ r.listed_price if r.listed_price is not none else '' }}"></div>
       <div><label>Дата выкладки</label><input type="date" name="listed_at" value="{{ r.listed_at|isodate }}"></div>
       <div><label>Ссылка на объявление</label><input name="listing_url" value="{{ r.listing_url or '' }}"></div>
-      <div><label>Продано за</label><input name="sold_price" value="{{ r.sold_price if r.sold_price is not none else '' }}"></div>
+      <div><label>Продано за</label><input name="sold_price" inputmode="decimal" value="{{ r.sold_price if r.sold_price is not none else '' }}"></div>
       <div><label>Дата продажи</label><input type="date" name="sold_at" value="{{ r.sold_at|isodate }}"></div>
       <div><label>Заметка</label><input name="note" value="{{ r.note or '' }}"></div>
       <div><button class="primary sm">Сохранить</button></div>

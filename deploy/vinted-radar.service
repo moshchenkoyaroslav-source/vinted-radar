@@ -7,6 +7,7 @@ Wants=network-online.target
 Type=simple
 User=__USER__
 WorkingDirectory=__DIR__
+ExecStartPre=-/bin/bash __DIR__/deploy/guard.sh
 ExecStart=__DIR__/.venv/bin/python -m vinted_radar run
 Restart=always
 RestartSec=20

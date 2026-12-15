@@ -81,6 +81,8 @@ class App:
             ver = git_version()
             await self.notifier.text("✅ vinted-radar запущен" + (f" (версия {ver})" if ver else "")
                                      + ". /status — состояние.")
+        await self.report_rollback()
+        self._tasks.append(asyncio.create_task(self.confirm_update_later(), name="update-check"))
         waiter = asyncio.create_task(stop.wait())
         done, _ = await asyncio.wait([waiter, *self._tasks], return_when=asyncio.FIRST_COMPLETED)
         for t in done:
@@ -130,8 +132,78 @@ class App:
                 await self.check_listings()
                 await self.remind_stock()
                 await self.check_health()
+                await self.check_auto_update()
             except Exception:  # noqa: BLE001
                 log.exception("ошибка обслуживания")
+
+    # ------------------------------------------------------------ обновления
+    async def report_rollback(self) -> None:
+        """deploy/guard.sh вернул прежнюю версию — сообщить, почему всё «откатилось»."""
+        from .ops import take_rollback_note
+        info = take_rollback_note(self.env.data_dir)
+        if info is None:
+            return
+        text = (f"↩️ Новая версия {info.get('to') or '?'} не запустилась 3 раза подряд — вернул "
+                f"прежнюю ({str(info.get('from') or '?')[:7]}). Радар работает как раньше. "
+                "Причина — в /logs err; /update покажет обновление снова, когда его исправят.")
+        self.db.log_event("warning", "update", text)
+        await self.notifier.text(escape(text))
+
+    async def confirm_update_later(self) -> None:
+        """Проработали 90 секунд без падения — обновление удалось, откат больше не нужен."""
+        from .ops import HEALTHY_AFTER_S, confirm_update
+        await asyncio.sleep(HEALTHY_AFTER_S)
+        info = confirm_update(self.env.data_dir)
+        if info is not None:
+            self.db.log_event("info", "update", f"версия {info.get('to')} работает")
+
+    async def check_auto_update(self, force: bool = False) -> str:
+        """Раз в день в auto_update_hour: есть ли новая версия на GitHub.
+        notify — прислать сообщение (обновление — кнопкой в /update); auto — обновиться самому."""
+        from datetime import datetime
+
+        from .notify.schedule import tz
+        from .ops import apply_update, check_updates
+        mode = str(self.settings["auto_update"])
+        if mode not in ("notify", "auto"):
+            return "off"
+        local = datetime.now(tz(str(self.settings["timezone"])))
+        today = local.strftime("%Y-%m-%d")
+        if not force:
+            if local.hour != int(self.settings["auto_update_hour"]):
+                return "not now"
+            if self.db.get_setting("update_checked_day") == today:
+                return "done"
+        self.db.set_setting("update_checked_day", today)
+        info = await check_updates()
+        if not info["ok"]:
+            self.db.log_event("warning", "update", info["error"])
+            await self.notifier.system_alert(f"⚠️ Не могу проверить обновления: {escape(info['error'])}",
+                                             key="update_check", every_s=7 * 86400)
+            return "error"
+        if not info["commits"]:
+            return "latest"
+        lines = "\n".join(f"• {escape(c[8:] if len(c) > 8 else c)}" for c in info["commits"][:8])
+        if mode == "auto" and not info["dirty"]:
+            res = await apply_update(data_dir=self.env.data_dir)
+            if not res["ok"]:
+                await self.notifier.system_alert(
+                    f"⚠️ Автообновление не прошло: {escape(res['error'])}. /logs err — подробности.",
+                    key="update_apply", every_s=86400)
+                return "failed"
+            self.db.log_event("info", "update", f"автообновление до {res['version']}")
+            await self.notifier.text(f"⬆️ Автообновление {escape(info['current'])} → "
+                                     f"{escape(res['version'])}:\n{lines}\nПерезапускаюсь. Если новая "
+                                     "версия не запустится, вернусь к прежней сам.")
+            await asyncio.sleep(5)              # дать сообщению уйти
+            self.request_restart()
+            return "updated"
+        if self.db.get_setting("update_notified") == info["remote"]:
+            return "already notified"
+        self.db.set_setting("update_notified", info["remote"])
+        await self.notifier.text(f"🆕 Есть новая версия радара ({len(info['commits'])} изм.):\n{lines}\n"
+                                 "Обновить: /update → «⬆️ Обновить и перезапустить».")
+        return "notified"
 
     def health(self) -> dict:
         from .health import system_health

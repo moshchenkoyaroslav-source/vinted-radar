@@ -26,8 +26,7 @@ class WebFakeClient(FakeClient):
         return [{"id": 362, "title": "Carhartt", "item_count": 1000}]
 
 
-@pytest.fixture
-def ctx(tmp_path):
+def make_ctx(tmp_path):
     env = Env(telegram_token="", telegram_chat_id="", web_host="127.0.0.1", web_port=0,
               data_dir=str(tmp_path), log_level="INFO", proxy=None)
     app = App(env, Database(":memory:"))
@@ -40,11 +39,6 @@ def ctx(tmp_path):
     app.settings.set("quiet_hours", "")
     yield app
     app.db.close()
-
-
-@pytest.fixture
-def web(ctx):
-    return TestClient(create_app(ctx))
 
 
 def seed(ctx):

@@ -19,7 +19,7 @@ dependencies = {file = ["requirements.txt"]}
 include = ["vinted_radar*"]
 
 [tool.setuptools.package-data]
-vinted_radar = ["web/templates/*.html", "web/static/*"]
+vinted_radar = ["web/templates/*.html", "web/static/*", "vinted/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

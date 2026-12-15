@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections import deque
 import logging
 import random
@@ -343,9 +344,37 @@ class VintedClient:
         return r.content[:max_bytes]
 
     async def facets(self, code: str) -> list[dict]:
+        """Варианты фильтра Vinted (color, material, status…): [{id, title, hex?}]."""
         r = await self._get(self.api + "/svc-filters/filters/facets", {"filter_code": code}, "api",
                             "фильтры")
-        return [{"id": o.get("id"), "title": o.get("title")} for o in r.json().get("options", [])]
+        return parse_facets(r.json())
+
+
+_HEX = re.compile(r"^#?[0-9a-fA-F]{6}$")
+
+
+def parse_facets(data) -> list[dict]:
+    """Первый найденный список вариантов с id и названием, где бы он ни лежал в ответе."""
+    queue, seen = [data], 0
+    while queue and seen < 2000:
+        cur = queue.pop(0)
+        seen += 1
+        if isinstance(cur, dict):
+            queue.extend(cur.values())
+        elif isinstance(cur, list):
+            opts = [o for o in cur if isinstance(o, dict) and o.get("id") is not None
+                    and (o.get("title") or o.get("name"))]
+            if opts and len(opts) >= len(cur) / 2:
+                out = []
+                for o in opts:
+                    row = {"id": o["id"], "title": str(o.get("title") or o.get("name"))}
+                    hx = str(o.get("hex") or o.get("color_hex") or o.get("hex_code") or "")
+                    if _HEX.match(hx):
+                        row["hex"] = "#" + hx.lstrip("#")
+                    out.append(row)
+                return out
+            queue.extend(cur)
+    return []
 
 
 __all__ = ["VintedClient", "VintedError"]

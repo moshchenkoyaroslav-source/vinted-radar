@@ -83,3 +83,20 @@ def tg(tmp_path):
     pytest.importorskip("aiogram")
     from .test_telegram import make_tg
     yield from make_tg(tmp_path)
+
+
+@pytest.fixture
+def ctx(tmp_path):
+    """Приложение для веб-тестов: поддельный клиент Vinted, без Telegram."""
+    pytest.importorskip("fastapi")
+    from .test_web import make_ctx
+    yield from make_ctx(tmp_path)
+
+
+@pytest.fixture
+def web(ctx):
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    from vinted_radar.web.app import create_app
+    return TestClient(create_app(ctx))

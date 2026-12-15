@@ -17,28 +17,51 @@
   <div class="grid form">
     <div><label>Название</label><input name="name" value="{{ w.name if w.id else '' }}" placeholder="например: Carhartt куртки L"></div>
     <div><label>Текст поиска</label><input name="query" value="{{ w.query }}" placeholder="напр. carhartt detroit jacket"></div>
-    <div><label>Найти бренд на Vinted</label><input id="brand-search" placeholder="начните вводить: carh…"><div class="brands-suggest" id="brand-suggest"></div></div>
-    <div><label>Бренды — точное совпадение (названия)</label><input name="brand_names" value="{{ w.brand_names|join(', ') }}" placeholder="напр. Carhartt, Carhartt WIP"></div>
-    <div><label>Id брендов Vinted (фильтр на стороне Vinted)</label><input name="brand_ids" value="{{ w.brand_ids|join(', ') }}" placeholder="заполнится из поиска бренда"></div>
-    <div><label>Id категорий</label><input name="catalog_ids" value="{{ w.catalog_ids|join(', ') }}" placeholder="из ссылки Vinted"></div>
   </div>
+  <div class="grid form">
+    <div><label>Бренды — точное совпадение</label><input name="brand_names" value="{{ w.brand_names|join(', ') }}" placeholder="нажмите бренд ниже или впишите">
+      <div class="chips" data-for="brand_names" data-brand>{% for b in hints.brands %}<button type="button" class="chip" data-v="{{ b }}">{{ b }}</button>{% endfor %}</div>
+      <div class="hint">клик — добавить/убрать; id бренда для Vinted подставится сам</div></div>
+    <div><label>Другой бренд — поиск на Vinted</label><input id="brand-search" placeholder="начните вводить: carh…" autocomplete="off"><div class="brands-suggest" id="brand-suggest"></div>
+      <label>Id брендов Vinted</label><input name="brand_ids" class="ids" value="{{ w.brand_ids|join(', ') }}" placeholder="заполняется само"></div>
+  </div>
+  <label>Категории</label>
+  <div class="chips picked" data-for="catalog_ids" data-labels="{{ w.catalog_ids|catalog_labels|tojson_attr }}"></div>
+  <div class="row"><input id="catalog-search" placeholder="найти категорию: куртки мужские, herren jeans, кроссовки…" autocomplete="off" style="flex:1"><input name="catalog_ids" class="ids" value="{{ w.catalog_ids|join(', ') }}" placeholder="id" style="width:140px"></div>
+  <div class="chips results" id="catalog-results" data-for="catalog_ids"></div>
 </div>
 <div class="panel"><b>Цена, размер, состояние</b>
   <div class="grid form">
-    <div><label>Цена от, €</label><input name="price_from" value="{{ w.price_from|num }}"></div>
-    <div><label>Цена до, €</label><input name="price_to" value="{{ w.price_to|num }}"></div>
-    <div><label>Макс. с защитой покупателя, €</label><input name="max_total" value="{{ w.max_total|num }}"></div>
-    <div><label>Размеры (как на Vinted)</label><input name="size_labels" value="{{ w.size_labels|join(', ') }}" placeholder="напр. M, L, 42"></div>
-    <div><label>Id размеров Vinted</label><input name="size_ids" value="{{ w.size_ids|join(', ') }}"></div>
-    <div><label>Id цветов / материалов</label><div class="row"><input name="color_ids" value="{{ w.color_ids|join(', ') }}" placeholder="цвета" style="flex:1"><input name="material_ids" value="{{ w.material_ids|join(', ') }}" placeholder="материалы" style="flex:1"></div></div>
+    <div><label>Цена от, €</label><input name="price_from" value="{{ w.price_from|num }}" inputmode="decimal"></div>
+    <div><label>Цена до, €</label><input name="price_to" value="{{ w.price_to|num }}" inputmode="decimal"></div>
+    <div><label>Макс. с защитой покупателя, €</label><input name="max_total" value="{{ w.max_total|num }}" inputmode="decimal"></div>
+  </div>
+  <label>Размеры (как на Vinted)</label>
+  <input name="size_labels" value="{{ w.size_labels|join(', ') }}" placeholder="нажмите размеры ниже или впишите свои; половинки через точку: 42.5">
+  {% for title, vals in C.SIZE_GROUPS %}<div class="chips" data-for="size_labels"><span class="chips-title">{{ title }}</span>{% for v in vals %}<button type="button" class="chip" data-v="{{ v }}">{{ v }}</button>{% endfor %}</div>{% endfor %}
+  {% if hints.sizes %}<div class="chips" data-for="size_labels"><span class="chips-title">Часто у вас</span>{% for v in hints.sizes %}<button type="button" class="chip" data-v="{{ v }}">{{ v }}</button>{% endfor %}</div>{% endif %}
+  <div class="grid form">
+    <div><label>Цвета</label>
+      <div class="chips picked" data-for="color_ids"></div>
+      <details class="facet" data-facet="color" data-for="color_ids"><summary>🎨 выбрать цвета</summary><div class="chips" data-for="color_ids"></div><div class="hint facet-msg"></div></details>
+      <input name="color_ids" class="ids" value="{{ w.color_ids|join(', ') }}" placeholder="id цветов"></div>
+    <div><label>Материалы</label>
+      <div class="chips picked" data-for="material_ids"></div>
+      <details class="facet" data-facet="material" data-for="material_ids"><summary>🧵 выбрать материалы</summary><div class="chips" data-for="material_ids"></div><div class="hint facet-msg"></div></details>
+      <input name="material_ids" class="ids" value="{{ w.material_ids|join(', ') }}" placeholder="id материалов"></div>
+    <div><label>Id размеров Vinted</label><input name="size_ids" class="ids" value="{{ w.size_ids|join(', ') }}" placeholder="обычно из ссылки Vinted"><div class="hint">необязательно: размеры выше проверяются и без id</div></div>
   </div>
   <label>Состояние</label>
   <div class="row">{% for cid, label in CONDITIONS.items() %}<label class="chk"><input type="checkbox" name="status_ids" value="{{ cid }}" {{ 'checked' if cid in w.status_ids }}> {{ label }}</label>{% endfor %}</div>
 </div>
 <div class="panel"><b>Слова</b>
   <div class="grid form">
-    <div><label>Обязательные слова</label><input name="include" value="{{ w.include|join(', ') }}" placeholder="напр. jacket|jacke, detroit"><div class="hint">через запятую — все обязательны; a|b — любое из; слово* — начало слова</div></div>
-    <div><label>Исключающие слова</label><input name="exclude" value="{{ w.exclude|join(', ') }}" placeholder="напр. kids, damen, bundle"></div>
+    <div><label>Обязательные слова</label><input name="include" value="{{ w.include|join(', ') }}" placeholder="напр. jacket|jacke, detroit">
+      <div class="chips" data-for="include">{% for v, t in C.INCLUDE_QUICK %}<button type="button" class="chip" data-v="{{ v }}" title="{{ v }}">{{ t }}</button>{% endfor %}</div>
+      <div class="hint">через запятую — все обязательны; a|b — любое из; слово* — начало слова</div></div>
+    <div><label>Исключающие слова</label><input name="exclude" value="{{ w.exclude|join(', ') }}" placeholder="напр. kids, damen, bundle">
+      <div class="chips" data-for="exclude">{% for v, t in C.EXCLUDE_QUICK %}<button type="button" class="chip" data-v="{{ v }}" title="{{ v }}">{{ t }}</button>{% endfor %}</div>
+      <div class="hint">наведите на кнопку — видно, какие слова она добавит</div></div>
   </div>
   <div class="row">
     <label class="chk"><input type="checkbox" name="skip_fakes" {{ 'checked' if w.skip_fakes }}> Отсеивать вероятные фейки</label>
@@ -48,25 +71,32 @@
 <div class="panel"><b>Выгодность и перепродажа</b>
   <div class="grid form">
     <div><label class="chk"><input type="checkbox" name="only_deals" {{ 'checked' if w.only_deals }}> Только ниже рынка (💰/🔥)</label></div>
-    <div><label>Мин. скидка к медиане, %</label><input name="min_deal_pct" value="{{ w.min_deal_pct|num }}"></div>
-    <div><label>Моя цена перепродажи, €</label><input name="resale_price" value="{{ w.resale_price|num }}"><div class="hint">для расчёта маржи; пусто — по медиане</div></div>
-    <div><label>Доставка, €</label><input name="shipping_cost" value="{{ w.shipping_cost|num }}"></div>
+    <div><label>Мин. скидка к медиане, %</label><input name="min_deal_pct" value="{{ w.min_deal_pct|num }}" inputmode="decimal">
+      <div class="chips" data-for="min_deal_pct" data-single>{% for v in [15, 20, 30, 40] %}<button type="button" class="chip" data-v="{{ v }}">{{ v }} %</button>{% endfor %}</div></div>
+    <div><label>Моя цена перепродажи, €</label><input name="resale_price" value="{{ w.resale_price|num }}" inputmode="decimal"><div class="hint">для расчёта маржи; пусто — по медиане</div></div>
+    <div><label>Доставка, €</label><input name="shipping_cost" value="{{ w.shipping_cost|num }}" inputmode="decimal"></div>
     <div><label class="chk"><input type="checkbox" name="track_hot" {{ 'checked' if w.track_hot }}> Сообщать, если вещь быстро набирает лайки</label></div>
   </div>
 </div>
 <div class="panel"><b>Продавец</b>
   <div class="grid form">
-    <div><label>Мин. рейтинг (0–5)</label><input name="seller_min_rating" value="{{ w.seller_min_rating|num }}"></div>
-    <div><label>Мин. отзывов</label><input name="seller_min_reviews" value="{{ w.seller_min_reviews|num }}"></div>
-    <div><label>Страны продавца</label><input name="seller_countries" value="{{ w.seller_countries|join(', ') }}" placeholder="как в настройках; * — любые"></div>
+    <div><label>Мин. рейтинг (0–5)</label><input name="seller_min_rating" value="{{ w.seller_min_rating|num }}" inputmode="decimal">
+      <div class="chips" data-for="seller_min_rating" data-single>{% for v in ['', '4', '4.5', '4.8'] %}<button type="button" class="chip" data-v="{{ v }}">{{ v or 'любой' }}</button>{% endfor %}</div></div>
+    <div><label>Мин. отзывов</label><input name="seller_min_reviews" value="{{ w.seller_min_reviews|num }}" inputmode="numeric">
+      <div class="chips" data-for="seller_min_reviews" data-single>{% for v in ['', '1', '5', '20'] %}<button type="button" class="chip" data-v="{{ v }}">{{ v or 'не важно' }}</button>{% endfor %}</div></div>
+    <div><label>Страны продавца</label><input name="seller_countries" value="{{ w.seller_countries|join(', ') }}" placeholder="пусто — как в настройках">
+      <div class="chips" data-for="seller_countries" data-only="*">{% for v, t in C.COUNTRIES %}<button type="button" class="chip" data-v="{{ v }}" title="{{ C.COUNTRY_TITLES[v] }}">{{ t }}</button>{% endfor %}<button type="button" class="chip" data-v="*" title="не проверять страну">🌍 любые</button></div></div>
     <div><label class="chk"><input type="checkbox" name="skip_business" {{ 'checked' if w.skip_business }}> Без бизнес-продавцов</label></div>
   </div>
   <div class="hint">Фильтры продавца требуют доп. запросов к Vinted (до 5 за опрос, кэш 7 дней).</div>
 </div>
 <div class="panel"><b>Расписание и уведомления</b>
   <div class="grid form">
-    <div><label>Интервал опроса, мин (≥ 2)</label><input name="interval_min" value="{{ w.interval_min|num }}"></div>
-    <div><label>Не старше, ч</label><input name="max_age_hours" value="{{ w.max_age_hours|num }}"><div class="hint">отсекает старые объявления, поднятые в выдаче</div></div>
+    <div><label>Интервал опроса, мин (≥ 2)</label><input name="interval_min" value="{{ w.interval_min|num }}" inputmode="decimal">
+      <div class="chips" data-for="interval_min" data-single>{% for v in C.INTERVALS %}<button type="button" class="chip" data-v="{{ v }}">{{ v }}</button>{% endfor %}</div></div>
+    <div><label>Не старше, ч</label><input name="max_age_hours" value="{{ w.max_age_hours|num }}" inputmode="decimal">
+      <div class="chips" data-for="max_age_hours" data-single><button type="button" class="chip" data-v="">любые</button>{% for v in C.MAX_AGES %}<button type="button" class="chip" data-v="{{ v }}">{{ v }} ч</button>{% endfor %}</div>
+      <div class="hint">отсекает старые объявления, поднятые в выдаче</div></div>
     <div><label>Уведомления</label><select name="deliver">{% for m in DELIVER_MODES %}<option value="{{ m }}" {{ 'selected' if w.deliver == m }}>{{ MODE_LABEL[m] }}</option>{% endfor %}</select></div>
     <div><label class="chk"><input type="checkbox" name="active" {{ 'checked' if w.active }}> Активно</label></div>
   </div>

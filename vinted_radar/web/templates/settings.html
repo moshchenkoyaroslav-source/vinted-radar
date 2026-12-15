@@ -26,8 +26,12 @@
   {% set lab = labels.get(key, (key, '')) %}
   <div>{% if default is sameas true or default is sameas false %}
     <label class="chk"><input type="checkbox" name="{{ key }}" {{ 'checked' if values[key] }}> {{ lab[0] }}</label>
+  {% elif key in C.SETTING_CHOICES %}
+    <label>{{ lab[0] }}</label><select name="{{ key }}">{% for v, t in C.choice_options(key, values[key]) %}<option value="{{ v }}" {{ 'selected' if v == values[key]|string }}>{{ t }}</option>{% endfor %}</select>
   {% else %}
-    <label>{{ lab[0] }}</label><input name="{{ key }}" value="{{ values[key] }}">
+    <label>{{ lab[0] }}</label><input name="{{ key }}" value="{{ values[key] }}"{% if default is number %} inputmode="decimal"{% endif %}>
+    {% if key in C.SETTING_SUGGEST %}<div class="chips" data-for="{{ key }}" data-single>{% if key == 'quiet_hours' %}<button type="button" class="chip" data-v="">выкл.</button>{% endif %}{% for v in C.SETTING_SUGGEST[key] %}<button type="button" class="chip" data-v="{{ v }}">{{ v }}</button>{% endfor %}</div>{% endif %}
+    {% if key in C.SETTING_CHIPS %}<div class="chips" data-for="{{ key }}">{% for v, t in C.SETTING_CHIPS[key] %}<button type="button" class="chip" data-v="{{ v }}" title="{{ C.COUNTRY_TITLES.get(v, v) }}">{{ t }}</button>{% endfor %}</div>{% endif %}
   {% endif %}{% if lab[1] %}<div class="hint">{{ lab[1] }}{% if values[key] != default %} · по умолчанию: {{ default }}{% endif %}</div>{% endif %}</div>
 {% endfor %}
 </div>
@@ -42,6 +46,14 @@
     <li>Откройте <code>chrome://extensions</code>, включите «Режим разработчика» → «Загрузить распакованное» → выберите папку <code>vinted-radar-extension</code>.</li>
     <li>Откройте настройки расширения и нажмите «Проверить» — Chrome попросит доступ к адресу радара.</li>
   </ol>
+</div>
+<div class="panel"><b>Обновление</b>
+  <p>Версия: <code>{{ version or 'не из Git' }}</code> · автопроверка: <b>{{ C.choice_label('auto_update', values['auto_update']) }}</b>
+  <span class="hint">(меняется в «Параметрах бота» выше)</span></p>
+  <button hx-post="/settings/update/check" hx-target="#update-box" hx-indicator="#chk-spin">🔄 Проверить обновления <span class="spin" id="chk-spin">⏳</span></button>
+  <div id="update-box" style="margin-top:8px"></div>
+  <p class="hint">Код берётся с GitHub (git pull). Если новая версия не запустится 3 раза подряд, радар сам вернёт прежнюю
+  (на Pi со службой systemd). То же из Telegram: /update.</p>
 </div>
 <div class="panel"><b>Резервные копии и перенос</b>
   <div class="row" style="margin-top:6px">

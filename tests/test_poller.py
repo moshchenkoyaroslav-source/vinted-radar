@@ -190,3 +190,21 @@ def test_quiet_hours_hold_and_digest(db):
     run(poller.run_watch(db.watch(w.id)))
     n = run(notifier.digest_job(force=True))
     assert n == 1 and "Дайджест" in sender.texts[-1][1]
+
+
+def test_same_item_in_two_watches_sends_one_card(db):
+    s, client, sender, notifier, poller, w = setup(db, name="Carhartt")
+    w2 = db.save_watch(Watch(name="Куртки", query="jacket", deliver="digest"))
+    asyncio.run(poller.run_watch(w))                       # тихие первые проходы
+    asyncio.run(poller.run_watch(w2))
+    client.pages[1] = [mk(300, price=25)]
+    asyncio.run(poller.run_watch(db.watch(w2.id)))         # сначала дайджест…
+    asyncio.run(poller.run_watch(db.watch(w.id)))          # …потом «сразу»
+    rows = db.q("SELECT * FROM outbox WHERE item_id=300")
+    assert len(rows) == 1
+    assert json.loads(rows[0]["payload"])["watch_name"] == "Куртки + Carhartt"
+    assert rows[0]["status"] == "pending"                  # «сразу» важнее дайджеста
+    asyncio.run(notifier.flush())
+    assert [i[1] for i in sender.items] == [300]
+    asyncio.run(poller.run_watch(db.watch(w.id)))          # повторный проход ничего не шлёт
+    assert db.q1("SELECT COUNT(*) FROM outbox WHERE item_id=300")[0] == 1
