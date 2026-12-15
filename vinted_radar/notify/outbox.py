@@ -32,6 +32,7 @@ class Notifier:
         self.sender = sender
         self.wake = asyncio.Event()
         self.running = False
+        self.weekly_hooks: list = []            # доп. задачи вместе с недельным отчётом
 
     # ------------------------------------------------------------ постановка
     def _quiet(self, status: str, silent: bool) -> tuple[str, bool, float]:
@@ -159,6 +160,30 @@ class Notifier:
     async def periodic(self) -> None:
         await self.digest_job()
         await self.daily_job()
+        await self.weekly_job()
+
+    async def weekly_job(self, force: bool = False) -> bool:
+        """Недельный отчёт: находки, цены по брендам, сделки, расходы на AI."""
+        day = int(self.s["weekly_report_day"])
+        if day < 0 and not force:
+            return False
+        local = datetime.now(tz(self.s["timezone"]))
+        week = local.strftime("%G-W%V")
+        if not force:
+            if local.weekday() != day or local.hour != int(self.s["weekly_report_hour"]):
+                return False
+            if self.db.get_setting("weekly_report_week") == week:
+                return False
+        self.db.set_setting("weekly_report_week", week)
+        from ..engine.market import ai_spent_since, weekly_report_text
+        text = weekly_report_text(self.db, self.s, ai_spent_since(self.db, now() - 7 * 86400))
+        await self.text(text)
+        for hook in self.weekly_hooks:          # копия базы и т. п.
+            try:
+                await hook()
+            except Exception:  # noqa: BLE001
+                log.exception("недельная задача")
+        return True
 
     async def digest_job(self, force: bool = False) -> int:
         if not self.sender:

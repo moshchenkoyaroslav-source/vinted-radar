@@ -33,6 +33,7 @@ MODE_LABEL = {"instant": "🔔 сразу", "silent": "🔕 без звука", 
 COMMANDS = [
     ("list", "Мои наблюдения"), ("add", "Новое наблюдение"), ("status", "Состояние бота"),
     ("deals", "Лучшие находки за сутки"), ("stats", "Статистика"),
+    ("market", "Рынок: цены и тренды брендов"), ("report", "Отчёт за неделю"),
     ("tracked", "Вещи, за которыми слежу"), ("block", "Блок-лист"),
     ("quiet", "Тихие часы"), ("pause", "Пауза"), ("resume", "Продолжить"),
     ("settings", "Настройки"), ("web", "Веб-интерфейс"), ("ai", "AI-оценка: статус и расходы"),
@@ -48,6 +49,7 @@ HELP = """<b>vinted-radar</b> — слежу за Vinted и присылаю н�
 
 <b>Находки</b>
 /deals — лучшие за сутки · /stats — статистика
+/market — цены и тренды брендов · /market Carhartt L — подробно · /report — отчёт за неделю
 /tracked — вещи, за которыми слежу (кнопка ⭐ под карточкой)
 /ai — AI-оценка: настройка и расходы (кнопка 🤖 под карточкой)
 
@@ -702,6 +704,30 @@ class TelegramService:
                 return
             iid = int(cb.data.split(":", 1)[1])
             await self._ai_reply(cb, iid)
+
+        @r.message(Command("market"))
+        async def market(msg: Message, command: CommandObject):
+            if not self._allowed(msg.chat.id):
+                return
+            from ..engine.market import (brands_overview, market_stats, market_text,
+                                         overview_text, split_brand_size)
+            arg = (command.args or "").strip()
+            if not arg:
+                await msg.answer(overview_text(brands_overview(db, 7)))
+                return
+            brand, size = split_brand_size(arg)
+            st = market_stats(db, self.app.settings, brand, size, 30)
+            if not st.n and size:            # «Stone Island» без размера
+                st = market_stats(db, self.app.settings, arg, None, 30)
+            await msg.answer(market_text(st))
+
+        @r.message(Command("report"))
+        async def report(msg: Message):
+            if not self._allowed(msg.chat.id):
+                return
+            from ..engine.market import ai_spent_since, weekly_report_text
+            await msg.answer(weekly_report_text(db, self.app.settings,
+                                                ai_spent_since(db, now() - 7 * 86400)))
 
         @r.message(Command("ai"))
         async def ai_cmd(msg: Message, command: CommandObject):

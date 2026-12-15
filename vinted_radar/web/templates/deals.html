@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Сделки</h1>
+<div class="row" style="justify-content:space-between"><h1>Сделки</h1>
+<a class="btn sm" href="/export/deals.csv">⬇️ CSV</a></div>
 <div class="stats">
   <div class="stat"><div class="v">{{ tot.invested|money }}</div><div class="l">вложено</div></div>
   <div class="stat"><div class="v">{{ tot.revenue|money }}</div><div class="l">выручка</div></div>

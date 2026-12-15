@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Находки</h1>
+<div class="row" style="justify-content:space-between"><h1>Находки</h1>
+<a class="btn sm" href="/export/finds.csv?days=30" title="Подошедшие за 30 дней — открывается в Excel">⬇️ CSV за 30 дней</a></div>
 <form class="filters" method="get" action="/feed">
   <select name="state" onchange="this.form.submit()">
     <option value="matched" {{ 'selected' if state == 'matched' }}>Подошли</option>

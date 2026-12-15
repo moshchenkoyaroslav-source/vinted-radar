@@ -19,6 +19,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from ..ai import CONFIDENCE, LEVELS, VERDICTS, AiError
 from ..config import DEFAULTS
+from ..engine.market import WEEKDAYS, brands_overview, cheapest_now, market_stats
 from ..engine.risk import scam_signals
 from ..engine.watch import DELIVER_MODES, Watch
 from ..notify.formatter import country_flag
@@ -97,7 +98,8 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
     env.filters["cond"] = lambda cid, txt=None: CONDITIONS.get(cid) or txt or ""
     env.filters["jsonload"] = lambda s: json.loads(s) if s else []
     env.globals["CONDITIONS"] = CONDITIONS
-    env.globals.update(VERDICTS=VERDICTS, LEVELS=LEVELS, CONFIDENCE=CONFIDENCE)
+    env.globals.update(VERDICTS=VERDICTS, LEVELS=LEVELS, CONFIDENCE=CONFIDENCE, WEEKDAYS=WEEKDAYS)
+    env.filters["hours"] = lambda h: (f"{h:.0f} ч" if h < 48 else f"{h / 24:.1f} дн.") if h is not None else "—"
     env.globals["DELIVER_MODES"] = DELIVER_MODES
     env.globals["MODE_LABEL"] = {"instant": "🔔 сразу", "silent": "🔕 без звука",
                                  "digest": "🗞 дайджест", "off": "⛔ не слать"}
@@ -503,6 +505,100 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
         return page(request, "stats.html", days=days, brands=brands, per_watch=per_watch,
                     reasons=reasons,
                     hours_chart=bars([hours.get(h, 0) for h in range(24)], [f"{h}" for h in range(24)]))
+
+    # ---------------------------------------------------------------- рынок
+    @app.get("/market", response_class=HTMLResponse)
+    async def market(request: Request, brand: str = "", size: str = "", days: int = 30):
+        days = max(1, min(days, 365))
+        brand, size = brand.strip(), size.strip()
+        overview = brands_overview(db, 7, 40)
+        kw: dict = dict(brand=brand, size=size, days=days, overview=overview, st=None)
+        if brand:
+            st = market_stats(db, settings, brand, size or None, days)
+            kw["st"] = st
+            if st.n:
+                kw["weekly_chart"] = step_line([(w[0], w[1]) for w in st.weekly], unit=" €") \
+                    if len(st.weekly) > 1 else '<p class="muted">Нужно хотя бы две недели данных.</p>'
+                kw["hist_chart"] = bars([c for _, c in st.hist], [lbl for lbl, _ in st.hist])
+                kw["heat_max"] = max((c for row in st.heat for c in row), default=0)
+                kw["cheap"] = [dict(r, flags=[], found_at=r["first_seen"])
+                               for r in cheapest_now(db, brand, size or None, st.q1)]
+        return page(request, "market.html", **kw)
+
+    @app.get("/api/market")
+    async def api_market(brand: str = "", size: str = "", days: int = 30):
+        if not brand.strip():
+            return {"brands": brands_overview(db, 7, 40)}
+        return market_stats(db, settings, brand.strip(), size.strip() or None,
+                            max(1, min(days, 365))).to_dict()
+
+    # ---------------------------------------------------------------- выгрузка CSV (Excel)
+    def csv_response(name: str, header: list[str], rows) -> Response:
+        import csv
+
+        def cell(v):
+            if isinstance(v, float):
+                return f"{v:.2f}".replace(".", ",")     # Excel с немецкими/русскими настройками
+            return "" if v is None else v
+        buf = io.StringIO()
+        wr = csv.writer(buf, delimiter=";", lineterminator="\r\n")
+        wr.writerow(header)
+        for r in rows:
+            wr.writerow([cell(v) for v in r])
+        return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    def ts_str(ts):
+        return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else ""
+
+    @app.get("/export/finds.csv")
+    async def export_finds(days: int = 30):
+        rows = db.q("""SELECT wi.created_at, w.data, i.*, wi.deal_pct, wi.tier, wi.median, wi.flags
+                       FROM watch_items wi JOIN items i ON i.id=wi.item_id
+                       LEFT JOIN watches w ON w.id=wi.watch_id
+                       WHERE wi.state='matched' AND wi.created_at>=? ORDER BY wi.created_at DESC""",
+                    (now() - days * 86400,))
+        return csv_response(
+            "vinted-finds.csv",
+            ["Найдено", "Наблюдение", "Название", "Бренд", "Размер", "Состояние", "Цена",
+             "С защитой", "Медиана рынка", "Дешевле рынка, %", "Уровень", "Лайки", "Продавец",
+             "Статус", "Метки", "Ссылка"],
+            ([ts_str(r["created_at"]), Watch.from_json(r["data"]).name if r["data"] else "",
+              r["title"], r["brand"], r["size"], CONDITIONS.get(r["condition_id"]) or r["condition"],
+              r["price"], r["total_price"], r["median"], r["deal_pct"], r["tier"], r["favourites"],
+              r["seller_login"], r["status"], ", ".join(json.loads(r["flags"] or "[]")), r["url"]]
+             for r in rows))
+
+    @app.get("/export/deals.csv")
+    async def export_deals():
+        rows = db.q("SELECT * FROM deals ORDER BY COALESCE(bought_at, 0) DESC")
+        return csv_response(
+            "vinted-deals.csv",
+            ["Вещь", "Бренд", "Куплено", "Цена покупки", "Продано", "Цена продажи", "Расходы",
+             "Прибыль", "Заметка"],
+            ([r["title"], r["brand"], ts_str(r["bought_at"])[:10], r["bought_price"],
+              ts_str(r["sold_at"])[:10], r["sold_price"], r["costs"],
+              (r["sold_price"] - (r["bought_price"] or 0) - (r["costs"] or 0)) if r["sold_price"] else None,
+              r["note"]] for r in rows))
+
+    @app.get("/export/items.csv")
+    async def export_items(brand: str = "", size: str = "", days: int = 30):
+        sql = "SELECT * FROM items WHERE first_seen>=?"
+        args: list = [now() - days * 86400]
+        if brand.strip():
+            sql += " AND brand=? COLLATE NOCASE"
+            args.append(brand.strip())
+        if size.strip():
+            sql += " AND size=? COLLATE NOCASE"
+            args.append(size.strip())
+        rows = db.q(sql + " ORDER BY first_seen DESC LIMIT 50000", args)
+        return csv_response(
+            "vinted-items.csv",
+            ["Впервые замечено", "Название", "Бренд", "Размер", "Состояние", "Цена", "С защитой",
+             "Лайки", "Просмотры", "Продавец", "Статус", "Ссылка"],
+            ([ts_str(r["first_seen"]), r["title"], r["brand"], r["size"],
+              CONDITIONS.get(r["condition_id"]) or r["condition"], r["price"], r["total_price"],
+              r["favourites"], r["views"], r["seller_login"], r["status"], r["url"]] for r in rows))
 
     @app.get("/logs", response_class=HTMLResponse)
     async def logs(request: Request):
