@@ -265,8 +265,13 @@ def weekly_report_text(db, settings, ai_spent: float | None = None) -> str:
         bought = sum(1 for d in deals if d["bought_at"] and d["bought_at"] >= since)
         sold = [d for d in deals if d["sold_at"] and d["sold_at"] >= since and d["sold_price"]]
         profit = sum(d["sold_price"] - (d["bought_price"] or 0) - (d["costs"] or 0) for d in sold)
-        lines.append(f"\n<b>Мои сделки</b>: куплено {bought}, продано {len(sold)}"
+        lines.append(f"\n<b>Склад</b>: куплено {bought}, продано {len(sold)}"
                      + (f", прибыль {fmt_money(profit)}" if sold else ""))
+    from .inventory import summarize
+    stock = summarize(db.q("SELECT * FROM deals WHERE sold_price IS NULL AND sold_at IS NULL"))
+    if stock.bought + stock.listed:
+        lines.append(f"📦 В наличии {stock.bought + stock.listed} шт., заморожено {fmt_money(stock.capital)}"
+                     + (f", {len(stock.stale)} лежат дольше 2 недель" if stock.stale else "") + " — /stock")
     if ai_spent:
         lines.append(f"🤖 AI-оценки: ${ai_spent:.2f} за неделю")
     from .trends import hot_keywords

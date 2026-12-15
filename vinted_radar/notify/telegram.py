@@ -32,11 +32,13 @@ log = logging.getLogger("telegram")
 MODE_LABEL = {"instant": "🔔 сразу", "silent": "🔕 без звука", "digest": "🗞 дайджест",
               "off": "⛔ не слать"}
 COMMANDS = [
-    ("list", "Мои наблюдения"), ("add", "Новое наблюдение"), ("status", "Состояние бота"),
+    ("list", "Мои наблюдения"), ("add", "Новое наблюдение"), ("presets", "Готовые наблюдения для флипа"),
+    ("status", "Состояние бота"),
     ("deals", "Лучшие находки за сутки"), ("stats", "Статистика"),
     ("market", "Рынок: цены и тренды брендов"), ("report", "Отчёт за неделю"),
     ("price", "Сколько стоит на Vinted"), ("hot", "Что сейчас в спросе"),
-    ("sell", "Текст объявления для перепродажи"), ("tune", "Подсказки по наблюдениям"),
+    ("sell", "Текст объявления для перепродажи"), ("stock", "Склад: купленное и выложенное"),
+    ("tune", "Подсказки по наблюдениям"),
     ("backup", "Копия базы в чат"),
     ("tracked", "Вещи, за которыми слежу"), ("block", "Блок-лист"),
     ("quiet", "Тихие часы"), ("pause", "Пауза"), ("resume", "Продолжить"),
@@ -47,6 +49,7 @@ HELP = """<b>vinted-radar</b> — слежу за Vinted и присылаю н�
 
 <b>Наблюдения</b>
 /add — новое (ссылка поиска Vinted или пошагово)
+/presets — готовые наблюдения для флипа: Carhartt, TNF, Ralph Lauren, Levi's… в одно нажатие
 /list — список, нажмите на наблюдение для настроек
 /pause N|all, /resume N|all — пауза и продолжение
 /check N — проверить наблюдение сейчас (без отправки)
@@ -56,6 +59,11 @@ HELP = """<b>vinted-radar</b> — слежу за Vinted и присылаю н�
 📸 Фото вещи (можно с биркой) — узнаю, что это, и проверю цены (если подключена локальная модель)
 /sell ссылка — текст объявления на немецком и цена · /hot — что сейчас в спросе
 Кнопка «💬 Торг» под карточкой — какую цену предложить продавцу
+
+<b>Склад</b>
+Кнопка «💸 Купил» под находкой или /bought 25 Carhartt Jacke L — записать покупку
+/listed N 45 ссылка — выложил: слежу за лайками раз в сутки и сам замечу продажу
+/sold N 48 — продал · /stock — склад, деньги в вещах, прибыль · /stock N — что делать с вещью
 
 <b>Находки</b>
 /deals — лучшие за сутки · /stats — статистика
@@ -162,6 +170,7 @@ class TelegramService:
             kb.button(text="👤 Все вещи продавца", callback_data=f"sw:{it.id}")
         if it.price:
             kb.button(text="💬 Торг", callback_data=f"of:{it.id}")
+        kb.button(text="💸 Купил", callback_data=f"buy:{it.id}")
         kb.adjust(1, 2, 2, 2, 2)
         return kb.as_markup()
 
@@ -479,7 +488,8 @@ class TelegramService:
             await cb.answer("Сохранено")
             await cb.message.edit_text(
                 f"✅ Наблюдение <b>#{w.id} {escape(w.name)}</b> создано.\n"
-                "Первый проход «тихий»: запомню текущие объявления и дальше буду присылать только новые.")
+                "Первый проход «тихий»: запомню текущие объявления и дальше буду присылать только новые.\n"
+                + self._budget_text())
 
         # ------------------------------------------------------------ ссылка без команды
         @r.message(F.text.func(lambda t: is_vinted_url(t) and not t.lstrip().startswith("/")))
@@ -490,6 +500,8 @@ class TelegramService:
                 link = escape(msg.text.split()[0][:200])
                 await msg.answer("Это ссылка на вещь, а не на поиск. Что можно сделать:\n"
                                  f"• <code>/sell {link}</code> — объявление для перепродажи\n"
+                                 "• это ваше объявление — <code>/listed N цена ссылка</code> "
+                                 "(N из /stock), замечу продажу\n"
                                  "• следить за поиском — пришлите ссылку страницы поиска с фильтрами")
                 return
             await self._add_from_text(msg, state, msg.text)
@@ -808,8 +820,17 @@ class TelegramService:
 
         from .tg_extras import register_extras
         register_extras(self)
+        from .tg_stock import register_stock
+        register_stock(self)
 
     # ================================================================ помощники
+    def _budget_text(self) -> str:
+        from ..engine.budget import budget_line, plan
+        c = self.app.client
+        return budget_line(plan(self.app.db, self.app.settings),
+                           float(self.app.settings["requests_per_hour_warn"] or 0),
+                           c.requests_last_hour() if hasattr(c, "requests_last_hour") else None)
+
     def _ai_status_text(self) -> str:
         ai = self.app.ai
         s = self.app.settings

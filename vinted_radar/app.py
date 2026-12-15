@@ -127,6 +127,8 @@ class App:
                     last_cleanup = now()
                 await self.check_stall()
                 await self.check_tracked()
+                await self.check_listings()
+                await self.remind_stock()
                 await self.check_health()
             except Exception:  # noqa: BLE001
                 log.exception("ошибка обслуживания")
@@ -224,6 +226,104 @@ class App:
             if price is not None:
                 self.db.x("UPDATE tracked SET last_price=? WHERE item_id=?", (price, r["item_id"]))
 
+    # ------------------------------------------------------------ склад
+    async def check_listings(self) -> None:
+        """Ваши объявления: раз в N часов читаем публичную страницу (лимит 3 за проход).
+        Без входа в аккаунт — то же, что видит любой покупатель: лайки, цена, продано ли."""
+        from .engine.inventory import days_held, profit
+        from .vinted.errors import VintedError
+        every = float(self.settings["listing_check_hours"]) * 3600
+        if every <= 0:
+            return
+        rows = self.db.q("""SELECT * FROM deals WHERE listing_url IS NOT NULL AND sold_at IS NULL
+                            AND sold_price IS NULL AND (last_check IS NULL OR last_check < ?)
+                            ORDER BY last_check LIMIT 3""", (now() - every,))
+        for r in rows:
+            if now() < self.client.blocked_until or self.settings["paused"]:
+                return
+            try:
+                info = await self.client.item_page(r["listing_url"])
+            except VintedError as e:
+                log.info("проверка объявления #%s: %s", r["id"], e)
+                self.db.x("UPDATE deals SET last_check=? WHERE id=?", (now(), r["id"]))
+                continue
+            status, price, fav = info.get("status"), info.get("price"), info.get("favourites")
+            self.db.x("INSERT INTO listing_points(deal_id, ts, price, favourites, status)"
+                      " VALUES(?,?,?,?,?)", (r["id"], now(), price, fav, status))
+            self.db.x("""UPDATE deals SET last_check=?, likes=COALESCE(?, likes),
+                         listing_status=COALESCE(?, listing_status) WHERE id=?""",
+                      (now(), fav, status, r["id"]))
+            if price is not None and status in (None, "active", "reserved"):
+                self.db.x("UPDATE deals SET listed_price=? WHERE id=?", (price, r["id"]))
+            title = escape((r["title"] or "?")[:60])
+            if status == "sold":
+                self.db.mark_sold(r["id"], price)
+                d = self.db.deal(r["id"])
+                p = profit(d)
+                days = days_held(d)
+                await self.notifier.text(
+                    f"🎉 <b>Продано:</b> {title}"
+                    + (f" за ≈{d['sold_price']:g} €" if d["sold_price"] is not None else "")
+                    + (f" · прибыль ≈{p:.0f} €" if p is not None and d["bought_price"] is not None else "")
+                    + (f" · {days:.0f} дн. от покупки" if days is not None else "")
+                    + f"\nЕсли сторговались на другую цену: /sold {r['id']} цена")
+            elif status != r["listing_status"] and status == "reserved":
+                await self.notifier.text(f"⏳ Вашу вещь зарезервировали: {title} (#{r['id']})")
+            elif status != r["listing_status"] and status in ("deleted", "hidden"):
+                await self.notifier.text(
+                    f"🗑 Объявление «{title}» (#{r['id']}) скрыто или удалено. Продали вне Vinted — "
+                    f"/sold {r['id']} цена; выложили заново — /listed {r['id']} новая_ссылка")
+
+    def deal_market(self, r) -> float | None:
+        """Медиана похожих по данным радара (цена продавца, без защиты покупателя). Без запросов."""
+        sc = self.poller.scorer
+        min_n = int(self.settings["median_min_count"])
+        med, n = None, 0
+        it = self.db.item(r["item_id"]) if r["item_id"] else None
+        if it is not None:
+            wi = self.db.q1("SELECT watch_id FROM watch_items WHERE item_id=? ORDER BY created_at LIMIT 1",
+                            (r["item_id"],))
+            if wi:
+                med, n = sc.watch_median(wi[0])
+        if (med is None or n < min_n) and (r["brand"] or (it and it["brand"])):
+            med, n = sc.group_median(r["brand"] or it["brand"], it["size"] if it else None)
+        if med is None or n < min_n:
+            return None
+        return round(max(0.0, (med - 0.70) / 1.05), 2)
+
+    async def remind_stock(self, force: bool = False) -> int:
+        """Раз в неделю по каждой вещи: «лежит N дней — вот что можно сделать». Днём, не ночью."""
+        from .engine.inventory import advice, days_held, state
+        stale = float(self.settings["stock_stale_days"])
+        if stale <= 0 or not self.db.chats():
+            return 0
+        if not force and not 10 <= time.localtime().tm_hour < 20:
+            return 0
+        due = []
+        for r in self.db.deals(unsold_only=True):
+            d = days_held(r) or 0
+            if d < stale or (r["reminded_at"] and r["reminded_at"] > now() - 7 * 86400):
+                continue
+            due.append((r, d))
+        if not due:
+            return 0
+        due.sort(key=lambda x: -x[1])
+        lines = [f"📦 <b>Залежалось на складе</b> ({len(due)})"]
+        for r, d in due[:5]:
+            st = state(r)
+            head = f"#{r['id']} {escape((r['title'] or '?')[:45])} — {d:.0f} дн."
+            if r["likes"] is not None:
+                head += f", ❤️ {r['likes']}"
+            if st == "listed" and r["listed_price"] is not None:
+                head += f", цена {r['listed_price']:g} €"
+            lines.append("\n" + head)
+            tips = advice(r, self.db.listing_likes(r["id"]), self.deal_market(r))
+            lines.extend("   " + t for t in tips[:2])
+            self.db.x("UPDATE deals SET reminded_at=? WHERE id=?", (now(), r["id"]))
+        lines.append("\n/stock — весь склад · /stock N — подсказки по вещи")
+        await self.notifier.text("\n".join(lines))
+        return len(due[:5])
+
     # ------------------------------------------------------------ тексты
     def status_text(self) -> str:
         c = self.client
@@ -245,6 +345,10 @@ class App:
             if r["active"] and r["next_run_at"]:
                 lines.append(f"  #{r['id']}: следующий опрос через {human_age(max(0, r['next_run_at'] - now()))}"
                              + (" ⚠️" if r["last_error"] else ""))
+        from .engine.budget import budget_line, plan
+        lines.append(budget_line(plan(self.db, self.settings),
+                                 float(self.settings["requests_per_hour_warn"] or 0),
+                                 c.requests_last_hour() if hasattr(c, "requests_last_hour") else None))
         pending = self.db.q1("SELECT COUNT(*) FROM outbox WHERE status='pending'")[0]
         digest = self.db.q1("SELECT COUNT(*) FROM outbox WHERE status='digest'")[0]
         lines.append(f"Очередь: {pending} к отправке, {digest} в дайджесте")

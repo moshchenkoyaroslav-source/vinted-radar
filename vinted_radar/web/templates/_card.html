@@ -14,6 +14,7 @@
     {% if r.watch_name %}<div class="meta">🔎 {{ r.watch_name }}</div>{% endif %}
     {% if 'cheaper' in r.flags %}<div class="meta ok">📉 подешевело</div>{% endif %}
     {% if 'relist' in r.flags %}<div class="meta">♻️ перевыложено</div>{% endif %}
+    {% if 'lot' in r.flags %}<div class="meta ok">📦 лот — за штуку дешевле рынка</div>{% endif %}
     {% if 'risk' in r.flags %}<div class="meta err">⚠️ признаки мошенничества</div>{% endif %}
     {% if 'photo_dupe' in r.flags %}<div class="meta err">🖼 те же фото у другого продавца</div>{% endif %}
     {% if 'reserved' in r.flags or r.status == 'reserved' %}<div class="meta">⏳ зарезервировано</div>{% endif %}
@@ -27,7 +28,7 @@
     <button class="sm" hx-post="/items/{{ r.id }}/track" hx-target="#act-{{ r.id }}" hx-swap="beforeend" title="Следить за ценой и продажей">⭐</button>
     <button class="sm" hx-post="/items/{{ r.id }}/hide" hx-target="#card-{{ r.id }}" hx-swap="outerHTML" title="Скрыть">🙈</button>
     {% if r.seller_login or r.seller_id %}<button class="sm" hx-post="/items/{{ r.id }}/block-seller" hx-target="#act-{{ r.id }}" hx-swap="beforeend" hx-confirm="Заблокировать продавца?" title="Блок продавца">🚫</button>{% endif %}
-    <button class="sm" hx-post="/items/{{ r.id }}/bought" hx-target="#act-{{ r.id }}" hx-swap="beforeend" title="Я купил это — в «Мои сделки»">🛍</button>
+    <button class="sm" hx-post="/items/{{ r.id }}/bought" hx-target="#act-{{ r.id }}" hx-swap="beforeend" title="Я купил это — на склад">🛍</button>
   </div>
 </div>
 {%- endmacro %}

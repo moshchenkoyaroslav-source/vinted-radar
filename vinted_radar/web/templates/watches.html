@@ -8,6 +8,18 @@
     <button>Создать из ссылки</button>
   </form>
 </div>
+<div class="panel {{ 'err' if budget_warn and budget.total > budget_warn }}">
+  📡 Запросов к Vinted ≈ <b>{{ '%.0f'|format(budget.total) }}</b> в час
+  (поиски {{ '%.0f'|format(budget.searches) }}{% if budget.tracked >= 0.5 %}, «слежу» {{ '%.0f'|format(budget.tracked) }}{% endif %}{% if budget.listings >= 0.05 %}, склад {{ '%.1f'|format(budget.listings) }}{% endif %}){% if last_hour is not none %} · за последний час: {{ last_hour }}{% endif %}.
+  {% if budget_warn and budget.total > budget_warn %}<br>⚠️ Больше {{ '%g'|format(budget_warn) }} в час — растёт риск блокировки: увеличьте интервал у частых наблюдений{% if budget.heavy %} (самое частое — #{{ budget.heavy[0][0] }}, {{ '%.0f'|format(budget.heavy[0][2]) }}/ч){% endif %}.{% else %}<span class="muted">Каждое наблюдение с опросом раз в 5 мин — 12 запросов в час.</span>{% endif %}
+</div>
+<details class="panel" {{ 'open' if not rows }}><summary><b>⭐ Готовые наблюдения для флипа</b> <span class="muted">— только выгодные, без детских вещей, опрос раз в 10 мин</span></summary>
+<table>
+{% for p, have in presets %}
+<tr><td><b>{{ p.title }}</b><br><span class="muted">«{{ p.query }}» · до {{ '%g'|format(p.price_to) }} € · {{ p.why }}</span></td>
+<td>{% if have %}<a href="/watches/{{ have.id }}/edit">уже есть #{{ have.id }}</a>{% else %}<form method="post" action="/watches/preset/{{ p.key }}"><button class="sm">➕ Создать</button></form>{% endif %}</td></tr>
+{% endfor %}
+</table></details>
 <div class="panel">
 <table>
 <tr><th></th><th>Наблюдение</th><th>Режим</th><th>Медиана</th><th>Найдено / отпр.</th><th>Опрос</th><th></th></tr>

@@ -75,3 +75,11 @@ def db():
 @pytest.fixture
 def settings(db):
     return Settings(db)
+
+
+@pytest.fixture
+def tg(tmp_path):
+    """Приложение + Telegram-бот на поддельной сессии aiogram (без сети)."""
+    pytest.importorskip("aiogram")
+    from .test_telegram import make_tg
+    yield from make_tg(tmp_path)

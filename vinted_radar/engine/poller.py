@@ -309,12 +309,15 @@ class Poller:
         if verdict.ok and verdict.needs_seller:
             verdict.flags.append("seller?")
         sc = self.scorer.score(it, w)
-        if verdict.ok and w.only_deals and not sc.tier:
+        lot_deal = sc.lot_pct is not None and sc.lot_pct >= float(self.s["deal_pct"])
+        if lot_deal:
+            verdict.flags.append("lot")
+        if verdict.ok and w.only_deals and not sc.tier and not lot_deal:
             verdict.reject("не выгодно" + (f" ({sc.deal_pct:+.0f}%)" if sc.deal_pct is not None
                                            else " (мало данных для медианы)"))
-        if verdict.ok and w.min_deal_pct is not None and (sc.deal_pct is None
-                                                           or sc.deal_pct < w.min_deal_pct):
-            verdict.reject(f"скидка к рынку {sc.deal_pct or 0:.0f}% < {w.min_deal_pct:g}%")
+        best = sc.best_pct
+        if verdict.ok and w.min_deal_pct is not None and (best is None or best < w.min_deal_pct):
+            verdict.reject(f"скидка к рынку {best or 0:.0f}% < {w.min_deal_pct:g}%")
         # находка уйдёт в Telegram: узнаём, откуда продавец (если запросы ещё остались)
         if (verdict.ok and self.s["seller_info_on_cards"] and it.seller_id and not w.seller_id
                 and not it.extra.get("seller_known") and budget["lookups"] > 0):

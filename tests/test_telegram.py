@@ -66,8 +66,8 @@ class FakeSession(BaseSession):
         return out
 
 
-@pytest.fixture
-def tg(tmp_path):
+def make_tg(tmp_path):
+    """Приложение с ботом на поддельной сессии (фикстура tg — в conftest.py)."""
     env = Env(telegram_token="", telegram_chat_id="", web_host="127.0.0.1", web_port=0,
               data_dir=str(tmp_path), log_level="INFO", proxy=None)
     app = App(env, Database(":memory:"))

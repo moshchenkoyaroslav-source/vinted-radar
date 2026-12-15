@@ -1,35 +1,51 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="row" style="justify-content:space-between"><h1>Сделки</h1>
+<div class="row" style="justify-content:space-between"><h1>Склад и сделки</h1>
 <a class="btn sm" href="/export/deals.csv">⬇️ CSV</a></div>
-<div class="stats">
-  <div class="stat"><div class="v">{{ tot.invested|money }}</div><div class="l">вложено</div></div>
-  <div class="stat"><div class="v">{{ tot.revenue|money }}</div><div class="l">выручка</div></div>
-  <div class="stat"><div class="v {{ 'ok' if tot.profit >= 0 else 'err' }}">{{ tot.profit|money }}</div><div class="l">прибыль</div></div>
-  <div class="stat"><div class="v">{{ '%.0f'|format(roi) }} %</div><div class="l">ROI</div></div>
-  <div class="stat"><div class="v">{{ tot.open }} / {{ tot.closed }}</div><div class="l">в наличии / продано</div></div>
+<div class="grid stats">
+  <div class="stat"><b>{{ s.capital|money }}</b><span>заморожено в вещах</span></div>
+  <div class="stat"><b>{{ s.bought }} / {{ s.listed }}</b><span>не выложено / выложено</span></div>
+  <div class="stat"><b class="{{ 'ok' if s.profit >= 0 else 'err' }}">{{ s.profit|money }}</b><span>прибыль ({{ s.sold }} продано)</span></div>
+  <div class="stat"><b>{{ '%.0f'|format(s.roi) }} %</b><span>ROI проданных</span></div>
+  <div class="stat"><b>{{ s.profit_30d|money }}</b><span>прибыль за 30 дн.</span></div>
+  <div class="stat"><b>{{ '%.0f'|format(s.avg_days_to_sell) if s.avg_days_to_sell is not none else '—' }}</b><span>дней до продажи (медиана)</span></div>
 </div>
-<details class="panel" {{ 'open' if not rows }}><summary><b>+ Записать покупку или продажу</b></summary>
+{% if s.stale %}<div class="panel">⚠️ Дольше {{ '%g'|format(stale_days) }} дн. лежат: {% for r, d in s.stale[:6] %}<b>#{{ r.id }}</b> {{ (r.title or '')[:30] }} ({{ '%.0f'|format(d) }} дн.){{ ', ' if not loop.last }}{% endfor %}. Подсказки — в Telegram: /stock N.</div>{% endif %}
+<div class="row">
+{% for key, label in [('all','Все'), ('stock','В наличии'), ('bought','📦 Не выложено'), ('listed','🏷 Выложено'), ('sold','✅ Продано')] %}
+  <a class="btn sm {{ 'primary' if show == key }}" href="/deals?show={{ key }}">{{ label }}</a>
+{% endfor %}
+</div>
+<details class="panel" {{ 'open' if not total }}><summary><b>+ Записать покупку</b></summary>
 <form method="post" action="/deals/save" class="grid form" style="margin-top:8px">
   <div><label>Вещь</label><input name="title" required></div>
   <div><label>Бренд</label><input name="brand"></div>
   <div><label>Куплено за, €</label><input name="bought_price"></div>
   <div><label>Дата покупки</label><input type="date" name="bought_at"></div>
+  <div><label>Расходы (доставка, химчистка), €</label><input name="costs"></div>
+  <div><label>Выставлено за, €</label><input name="listed_price"></div>
+  <div><label>Ссылка на ваше объявление</label><input name="listing_url" placeholder="https://www.vinted.de/items/…"></div>
   <div><label>Продано за, €</label><input name="sold_price"></div>
   <div><label>Дата продажи</label><input type="date" name="sold_at"></div>
-  <div><label>Расходы (доставка, химчистка), €</label><input name="costs"></div>
   <div><label>Заметка</label><input name="note"></div>
   <div><button class="primary">Сохранить</button></div>
 </form></details>
 <div class="panel"><table>
-<tr><th>Вещь</th><th>Куплено</th><th>Продано</th><th>Расходы</th><th>Прибыль</th><th></th></tr>
-{% for r in rows %}
+<tr><th>#</th><th>Вещь</th><th>Куплено</th><th>Выложено</th><th>Продано</th><th>Прибыль</th><th></th></tr>
+{% for v in rows %}{% set r = v.r %}
 {% set cost = (r.bought_price or 0) + (r.costs or 0) %}
-<tr><td>{% if r.item_id %}<a href="/items/{{ r.item_id }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}<br><span class="muted">{{ r.brand or '' }}{% if r.note %} · {{ r.note }}{% endif %}</span></td>
-<td>{{ r.bought_price|money }}<br><span class="muted">{{ r.bought_at|date }}</span></td>
-<td>{% if r.sold_price is not none %}{{ r.sold_price|money }}<br><span class="muted">{{ r.sold_at|date }}</span>{% else %}<span class="muted">в наличии</span>{% endif %}</td>
-<td>{{ r.costs|money if r.costs else '' }}</td>
-<td>{% if r.sold_price is not none %}{% set p = r.sold_price - cost %}<b class="{{ 'ok' if p >= 0 else 'err' }}">{{ p|money }}</b>{% endif %}</td>
+<tr><td>{{ r.id }}</td>
+<td>{% if r.item_id %}<a href="/items/{{ r.item_id }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}<br>
+<span class="muted">{{ labels[v.state] }}{% if v.days is not none %} · {{ '%.0f'|format(v.days) }} дн.{% endif %}{% if r.brand %} · {{ r.brand }}{% endif %}{% if r.note %} · {{ r.note }}{% endif %}</span>
+{% if v.state != 'sold' and v.days is not none and v.days >= stale_days %} <span class="err">⚠️</span>{% endif %}</td>
+<td>{{ r.bought_price|money }}{% if r.costs %} <span class="muted">+{{ r.costs|money }}</span>{% endif %}<br><span class="muted">{{ r.bought_at|date }}</span></td>
+<td>{% if r.listed_price is not none or r.listing_url %}{{ r.listed_price|money if r.listed_price is not none else '' }}
+  {% if r.listing_url %}<a href="{{ r.listing_url }}" target="_blank" rel="noopener">↗</a>{% endif %}
+  {% if r.likes is not none %}<br><span class="muted">❤️ {{ r.likes }}{% if r.last_check %} · проверено {{ r.last_check|date }}{% endif %}</span>{% endif %}
+  {% else %}<span class="muted">—</span>{% endif %}</td>
+<td>{% if r.sold_price is not none %}{{ r.sold_price|money }}<br><span class="muted">{{ r.sold_at|date }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+<td>{% if r.sold_price is not none %}{% set p = r.sold_price - cost %}<b class="{{ 'ok' if p >= 0 else 'err' }}">{{ p|money }}</b>
+{% elif r.listed_price is not none %}<span class="muted">≈{{ (r.listed_price - cost)|money }}</span>{% endif %}</td>
 <td class="row">
   <details><summary class="btn sm">✏️</summary>
     <form method="post" action="/deals/save" class="grid form" style="min-width:320px">
@@ -38,16 +54,21 @@
       <div><label>Бренд</label><input name="brand" value="{{ r.brand or '' }}"></div>
       <div><label>Куплено за</label><input name="bought_price" value="{{ r.bought_price if r.bought_price is not none else '' }}"></div>
       <div><label>Дата покупки</label><input type="date" name="bought_at" value="{{ r.bought_at|isodate }}"></div>
+      <div><label>Расходы</label><input name="costs" value="{{ r.costs if r.costs is not none else '' }}"></div>
+      <div><label>Выставлено за</label><input name="listed_price" value="{{ r.listed_price if r.listed_price is not none else '' }}"></div>
+      <div><label>Дата выкладки</label><input type="date" name="listed_at" value="{{ r.listed_at|isodate }}"></div>
+      <div><label>Ссылка на объявление</label><input name="listing_url" value="{{ r.listing_url or '' }}"></div>
       <div><label>Продано за</label><input name="sold_price" value="{{ r.sold_price if r.sold_price is not none else '' }}"></div>
       <div><label>Дата продажи</label><input type="date" name="sold_at" value="{{ r.sold_at|isodate }}"></div>
-      <div><label>Расходы</label><input name="costs" value="{{ r.costs if r.costs is not none else '' }}"></div>
       <div><label>Заметка</label><input name="note" value="{{ r.note or '' }}"></div>
       <div><button class="primary sm">Сохранить</button></div>
     </form></details>
   <form method="post" action="/deals/{{ r.id }}/delete" data-confirm="Удалить запись?"><button class="sm">🗑</button></form>
 </td></tr>
-{% else %}<tr><td colspan="6" class="muted">Записей нет. Кнопка «💸 Купил» на карточке находки создаёт запись автоматически.</td></tr>{% endfor %}
-</table></div>
+{% else %}<tr><td colspan="7" class="muted">Записей нет. Кнопка «💸 Купил» на карточке находки (в вебе и в Telegram) создаёт запись автоматически.</td></tr>{% endfor %}
+</table>
+<p class="muted">Со ссылкой на объявление радар раз в сутки (настройка «Свои объявления: проверять раз в N ч») смотрит его как обычный покупатель (без входа): лайки, цену и продажу — и пишет в Telegram, когда вещь продалась.</p>
+</div>
 {% if by_brand %}
 <div class="panel"><b>По брендам (проданные)</b><table>
 <tr><th>Бренд</th><th>Продано</th><th>Прибыль</th><th>Медиана продажи</th></tr>

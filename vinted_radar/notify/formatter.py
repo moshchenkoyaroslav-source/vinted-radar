@@ -105,6 +105,11 @@ def item_caption(it, *, watch_name: str = "", score: dict | None = None,
     last = extra.get("seller_last_login")
     if last and now() - float(last) > 2 * 86400:
         lines.append(f"🕒 продавец заходил {human_age(now() - float(last))} назад — может ответить не сразу")
+    if score.get("lot_n"):
+        lot = f"📦 Лот: {score['lot_n']} шт. — ≈{fmt_money(score.get('lot_unit'))} за вещь"
+        if score.get("lot_pct") is not None and score["lot_pct"] > 0:
+            lot += f", на {score['lot_pct']:.0f}% дешевле рынка за штуку"
+        lines.append(lot)
     if score.get("margin") is not None:
         lines.append(f"💶 Маржа при перепродаже ≈ {fmt_money(score['margin'])}")
     for f in flags:

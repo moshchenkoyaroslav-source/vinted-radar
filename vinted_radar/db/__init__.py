@@ -121,6 +121,20 @@ MIGRATIONS: list[str] = [
     ALTER TABLE sellers ADD COLUMN holiday INTEGER;
     ALTER TABLE sellers ADD COLUMN last_login REAL;
     """,
+    # 5 — склад: выложено/продано, слежение за своими объявлениями
+    """
+    ALTER TABLE deals ADD COLUMN listed_price REAL;
+    ALTER TABLE deals ADD COLUMN listed_at REAL;
+    ALTER TABLE deals ADD COLUMN listing_url TEXT;
+    ALTER TABLE deals ADD COLUMN listing_id INTEGER;
+    ALTER TABLE deals ADD COLUMN listing_status TEXT;
+    ALTER TABLE deals ADD COLUMN likes INTEGER;
+    ALTER TABLE deals ADD COLUMN last_check REAL;
+    ALTER TABLE deals ADD COLUMN reminded_at REAL;
+    CREATE TABLE listing_points (deal_id INTEGER NOT NULL, ts REAL NOT NULL, price REAL,
+                                 favourites INTEGER, status TEXT);
+    CREATE INDEX lpts_deal ON listing_points(deal_id, ts);
+    """,
 ]
 
 
@@ -405,6 +419,43 @@ class Database:
 
     def hide(self, iid: int) -> None:
         self.x("INSERT OR IGNORE INTO hidden(item_id, created_at) VALUES(?,?)", (iid, now()))
+
+    # ------------------------------------------------------------ склад (deals)
+    def add_deal(self, title: str, bought_price: float | None, brand: str | None = None,
+                 item_id: int | None = None, bought_at: float | None = None,
+                 note: str | None = None) -> int:
+        cur = self.x("INSERT INTO deals(item_id, title, brand, bought_price, bought_at, note)"
+                     " VALUES(?,?,?,?,?,?)",
+                     (item_id, title, brand, bought_price, bought_at or now(), note))
+        return int(cur.lastrowid)
+
+    def deal(self, did: int) -> sqlite3.Row | None:
+        return self.q1("SELECT * FROM deals WHERE id=?", (did,))
+
+    def deals(self, unsold_only: bool = False) -> list[sqlite3.Row]:
+        where = " WHERE sold_price IS NULL AND sold_at IS NULL" if unsold_only else ""
+        return self.q("SELECT * FROM deals" + where + " ORDER BY COALESCE(sold_at, bought_at) DESC")
+
+    def mark_listed(self, did: int, price: float | None = None, url: str | None = None) -> None:
+        from ..engine.inventory import listing_id
+        r = self.deal(did)
+        if not r:
+            raise KeyError(did)
+        self.x("""UPDATE deals SET listed_price=COALESCE(?, listed_price),
+                  listing_url=COALESCE(?, listing_url), listing_id=COALESCE(?, listing_id),
+                  listed_at=COALESCE(listed_at, ?) WHERE id=?""",
+               (price, url, listing_id(url), now(), did))
+
+    def mark_sold(self, did: int, price: float | None, at: float | None = None) -> None:
+        if not self.deal(did):
+            raise KeyError(did)
+        self.x("UPDATE deals SET sold_price=COALESCE(?, sold_price, listed_price), sold_at=? WHERE id=?",
+               (price, at or now(), did))
+
+    def listing_likes(self, did: int) -> list[tuple[float, int]]:
+        return [(r[0], r[1]) for r in self.q(
+            "SELECT ts, favourites FROM listing_points WHERE deal_id=? AND favourites IS NOT NULL"
+            " ORDER BY ts", (did,))]
 
     # ------------------------------------------------------------ чаты
     def chats(self) -> list[int]:

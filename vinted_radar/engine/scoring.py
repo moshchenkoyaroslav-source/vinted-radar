@@ -16,6 +16,15 @@ class Score:
     deal_pct: float | None = None   # +32 = на 32 % дешевле медианы
     tier: str | None = None         # steal | deal | None
     margin: float | None = None
+    lot_n: int | None = None        # лот: сколько вещей в объявлении
+    lot_unit: float | None = None   # цена за штуку
+    lot_pct: float | None = None    # скидка за штуку к медиане
+
+    @property
+    def best_pct(self) -> float | None:
+        """Скидка к рынку с учётом лота (для «только выгодные» и мин. скидки)."""
+        vals = [v for v in (self.deal_pct, self.lot_pct) if v is not None]
+        return max(vals) if vals else None
 
     @property
     def badge(self) -> str:
@@ -84,6 +93,12 @@ class Scorer:
                     sc.tier = "steal"
                 elif sc.deal_pct >= float(self.s["deal_pct"]):
                     sc.tier = "deal"
+        from .lots import lot_count
+        lot = lot_count(it.title)
+        if lot and price is not None:
+            sc.lot_n, sc.lot_unit = lot, round(price / lot, 2)
+            if sc.median:
+                sc.lot_pct = round((1 - sc.lot_unit / sc.median) * 100, 1)
         resale = w.resale_price or (sc.median if sc.tier else None)
         if resale and price is not None:
             ship = w.shipping_cost if w.shipping_cost is not None else float(self.s["default_shipping"])

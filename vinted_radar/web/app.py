@@ -96,6 +96,11 @@ SETTING_LABELS = {
     "flip_markup_pct": ("Наценка при перепродаже, %", "для подсказки «выгодно брать до»"),
     "photo_check": ("Сравнение фото", "off · deals · matched — те же фото у другого продавца = риск мошенничества"),
     "photo_checks_per_hour": ("Сравнений фото в час", "каждое — загрузка одной картинки с CDN Vinted"),
+    "listing_check_hours": ("Свои объявления: проверять раз в N ч",
+                            "лайки, цена, продано ли; 1 запрос на объявление; 0 — не следить"),
+    "stock_stale_days": ("Склад: напоминать через N дней", "о вещах, которые не продаются; 0 — выкл."),
+    "requests_per_hour_warn": ("Предупреждать, если запросов в час больше",
+                               "оценка по интервалам наблюдений; меньше — безопаснее"),
 }
 
 
@@ -354,9 +359,11 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
             return HTMLResponse(f'<span class="ok">👤 Слежу за продавцом: '
                                 f'<a href="/watches/{w.id}/edit">наблюдение #{w.id}</a></span>')
         if action == "bought" and it:
-            db.x("INSERT INTO deals(item_id, title, brand, bought_price, bought_at) VALUES(?,?,?,?,?)",
-                 (iid, it["title"], it["brand"], it["total_price"] or it["price"], now()))
-            return HTMLResponse('<span class="ok">🛍 Добавлено в «Мои сделки»</span>')
+            old = db.q1("SELECT id FROM deals WHERE item_id=?", (iid,))
+            if old:
+                return HTMLResponse(f'<span class="ok">Уже на складе: <a href="/deals">#{old[0]}</a></span>')
+            did = db.add_deal(it["title"] or "?", it["total_price"] or it["price"], it["brand"], item_id=iid)
+            return HTMLResponse(f'<span class="ok">🛍 На складе: <a href="/deals">#{did}</a></span>')
         return HTMLResponse('<span class="err">?</span>')
 
     # ---------------------------------------------------------------- наблюдения
@@ -372,7 +379,23 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
             if rep and rep.suggestions:
                 tips[r["id"]] = rep
         ctx.poller.scorer.reset_cache()
-        return page(request, "watches.html", rows=rows, tips=tips)
+        from ..engine.budget import plan
+        from ..engine.presets import PRESETS, existing_preset_watch
+        presets = [(p, existing_preset_watch(db, p)) for p in PRESETS]
+        return page(request, "watches.html", rows=rows, tips=tips, budget=plan(db, settings),
+                    budget_warn=float(settings["requests_per_hour_warn"] or 0),
+                    last_hour=ctx.client.requests_last_hour()
+                    if hasattr(ctx.client, "requests_last_hour") else None, presets=presets)
+
+    @app.post("/watches/preset/{key}")
+    async def watch_preset(key: str):
+        from ..engine.presets import BY_KEY, existing_preset_watch
+        p = BY_KEY.get(key)
+        if p is None:
+            return RedirectResponse("/watches", status_code=303)
+        w = existing_preset_watch(db, p) or db.save_watch(p.watch())
+        ctx.poller.wake.set()
+        return RedirectResponse(f"/watches/{w.id}/edit", status_code=303)
 
     @app.get("/watches/new", response_class=HTMLResponse)
     async def watch_new(request: Request, url: str = "", q: str = ""):
@@ -492,48 +515,61 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
         return RedirectResponse("/blocklist", status_code=303)
 
     @app.get("/deals", response_class=HTMLResponse)
-    async def deals(request: Request):
-        rows = db.q("SELECT * FROM deals ORDER BY COALESCE(sold_at, bought_at) DESC")
-        tot = {"invested": 0.0, "revenue": 0.0, "profit": 0.0, "open": 0, "closed": 0}
+    async def deals(request: Request, show: str = "all"):
+        from ..engine.inventory import STATE_LABEL, days_held, state, summarize
+        rows = db.deals()
+        stale_days = float(settings["stock_stale_days"] or 14)
+        summ = summarize(rows, stale_days)
         by_brand: dict = {}
         for r in rows:
-            cost = (r["bought_price"] or 0) + (r["costs"] or 0)
-            tot["invested"] += cost
             if r["sold_price"] is not None:
-                tot["revenue"] += r["sold_price"]
-                p = r["sold_price"] - cost
-                tot["profit"] += p
-                tot["closed"] += 1
                 b = by_brand.setdefault(r["brand"] or "—", [0, 0.0, []])
                 b[0] += 1
-                b[1] += p
+                b[1] += r["sold_price"] - (r["bought_price"] or 0) - (r["costs"] or 0)
                 b[2].append(r["sold_price"])
-            else:
-                tot["open"] += 1
-        roi = tot["profit"] / tot["invested"] * 100 if tot["invested"] else 0
-        return page(request, "deals.html", rows=rows, tot=tot, roi=roi,
+        view = [{"r": r, "state": state(r), "days": days_held(r)} for r in rows]
+        if show in STATE_LABEL:
+            view = [v for v in view if v["state"] == show]
+        elif show == "stock":
+            view = [v for v in view if v["state"] != "sold"]
+        return page(request, "deals.html", rows=view, s=summ, show=show, labels=STATE_LABEL,
+                    stale_days=stale_days, total=len(rows),
                     by_brand=sorted(by_brand.items(), key=lambda x: -x[1][1]))
 
     @app.post("/deals/save")
     async def deal_save(request: Request):
+        from ..engine.inventory import listing_id
         f = await request.form()
 
         def num(k):
-            v = str(f.get(k) or "").replace(",", ".").strip()
-            return float(v) if v else None
+            v = str(f.get(k) or "").replace(",", ".").replace("€", "").strip()
+            try:
+                return float(v) if v else None
+            except ValueError:
+                return None
 
         def date(k):
             v = str(f.get(k) or "").strip()
             return datetime.strptime(v, "%Y-%m-%d").timestamp() if v else None
 
-        vals = (f.get("title"), f.get("brand"), num("bought_price"), date("bought_at"),
-                num("sold_price"), date("sold_at"), num("costs"), f.get("note"))
+        url = str(f.get("listing_url") or "").strip().split("?")[0] or None
+        listed_at = date("listed_at")
+        if listed_at is None and (url or num("listed_price") is not None):
+            old = db.deal(int(f.get("id"))) if f.get("id") else None
+            listed_at = (old["listed_at"] if old and old["listed_at"] else None) or now()
+        vals = (f.get("title"), f.get("brand"), num("bought_price"), date("bought_at") or now(),
+                num("sold_price"), date("sold_at"), num("costs"), f.get("note"),
+                num("listed_price"), listed_at, url, listing_id(url))
+        if vals[4] is not None and vals[5] is None:
+            vals = vals[:5] + (now(),) + vals[6:]
         if f.get("id"):
             db.x("""UPDATE deals SET title=?, brand=?, bought_price=?, bought_at=?, sold_price=?,
-                    sold_at=?, costs=?, note=? WHERE id=?""", (*vals, int(f.get("id"))))
+                    sold_at=?, costs=?, note=?, listed_price=?, listed_at=?, listing_url=?,
+                    listing_id=? WHERE id=?""", (*vals, int(f.get("id"))))
         else:
             db.x("""INSERT INTO deals(title, brand, bought_price, bought_at, sold_price, sold_at,
-                    costs, note) VALUES(?,?,?,?,?,?,?,?)""", vals)
+                    costs, note, listed_price, listed_at, listing_url, listing_id)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", vals)
         return RedirectResponse("/deals", status_code=303)
 
     @app.post("/deals/{did}/delete")
@@ -694,15 +730,16 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
 
     @app.get("/export/deals.csv")
     async def export_deals():
+        from ..engine.inventory import STATE_LABEL, days_held, profit, state
         rows = db.q("SELECT * FROM deals ORDER BY COALESCE(bought_at, 0) DESC")
         return csv_response(
             "vinted-deals.csv",
-            ["Вещь", "Бренд", "Куплено", "Цена покупки", "Продано", "Цена продажи", "Расходы",
-             "Прибыль", "Заметка"],
-            ([r["title"], r["brand"], ts_str(r["bought_at"])[:10], r["bought_price"],
-              ts_str(r["sold_at"])[:10], r["sold_price"], r["costs"],
-              (r["sold_price"] - (r["bought_price"] or 0) - (r["costs"] or 0)) if r["sold_price"] else None,
-              r["note"]] for r in rows))
+            ["№", "Вещь", "Бренд", "Статус", "Куплено", "Цена покупки", "Расходы", "Выставлено за",
+             "Объявление", "Лайков", "Продано", "Цена продажи", "Прибыль", "Дней", "Заметка"],
+            ([r["id"], r["title"], r["brand"], STATE_LABEL[state(r)][2:], ts_str(r["bought_at"])[:10],
+              r["bought_price"], r["costs"], r["listed_price"], r["listing_url"], r["likes"],
+              ts_str(r["sold_at"])[:10], r["sold_price"], profit(r),
+              round(days_held(r) or 0), r["note"]] for r in rows))
 
     @app.get("/export/items.csv")
     async def export_items(brand: str = "", size: str = "", days: int = 30):

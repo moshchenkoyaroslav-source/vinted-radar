@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import logging
 import random
 import time
@@ -58,6 +59,7 @@ class VintedClient:
         self.wardrobe_bad_until = 0.0
         self.last_source = None
         self.requests_made = 0
+        self.req_times: deque[float] = deque(maxlen=2000)   # когда были запросы (счёт за час)
         self.last_error: str | None = None
         self.last_ok_at: float | None = None
 
@@ -156,7 +158,12 @@ class VintedClient:
         except RequestException as e:
             raise NetworkError(str(e)[:200]) from e
         self.requests_made += 1
+        self.req_times.append(time.time())
         return r
+
+    def requests_last_hour(self) -> int:
+        cut = time.time() - 3600
+        return sum(1 for t in self.req_times if t >= cut)
 
     def _check(self, r, what: str) -> None:
         code = r.status_code

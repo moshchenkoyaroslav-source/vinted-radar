@@ -24,6 +24,12 @@ class FakeClient:
         self.raise_exc = None
         self.item_pages = []
         self.page_info = {}
+        self.requests_made = 0
+        self.last_ok_at = None
+        self.last_error = None
+
+    def requests_last_hour(self):
+        return len(self.calls) + len(self.item_pages)
 
     async def search(self, w, page=1):
         self.calls.append(page)
