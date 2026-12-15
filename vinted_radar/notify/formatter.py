@@ -3,8 +3,35 @@ from __future__ import annotations
 
 from html import escape
 
-from ..util import fmt_money, human_age
+from ..util import fmt_money, human_age, now
 from ..vinted.models import CONDITIONS
+
+COUNTRY_RU = {
+    "DE": "Германия", "AT": "Австрия", "CH": "Швейцария", "FR": "Франция", "IT": "Италия",
+    "ES": "Испания", "PT": "Португалия", "NL": "Нидерланды", "BE": "Бельгия", "LU": "Люксембург",
+    "PL": "Польша", "CZ": "Чехия", "SK": "Словакия", "HU": "Венгрия", "RO": "Румыния",
+    "LT": "Литва", "LV": "Латвия", "EE": "Эстония", "FI": "Финляндия", "SE": "Швеция",
+    "DK": "Дания", "IE": "Ирландия", "GB": "Великобритания", "HR": "Хорватия", "SI": "Словения",
+    "GR": "Греция", "BG": "Болгария", "CY": "Кипр", "MT": "Мальта",
+}
+
+
+def home_country(domain: str | None) -> str:
+    """vinted.de → DE; vinted.co.uk → GB."""
+    tld = str(domain or "vinted.de").rsplit(".", 1)[-1].upper()
+    return "GB" if tld == "UK" else tld
+
+
+def seller_place(extra: dict | None, home: str = "DE") -> tuple[str, str]:
+    """(«📍 Velletri 🇮🇹», «🌍 из-за границы (Италия) — доставка обычно дольше») по данным продавца."""
+    extra = extra or {}
+    code = (extra.get("seller_country") or "").upper()
+    city = extra.get("seller_city") or ""
+    place = " ".join(x for x in (f"📍 {escape(city)}" if city else "", country_flag(code)) if x)
+    note = ""
+    if code and home and code != home.upper():
+        note = f"🌍 из-за границы ({COUNTRY_RU.get(code, code)}) — доставка обычно дольше"
+    return place, note
 
 FLAG_LABELS = {
     "damaged": "⚠️ возможен дефект — проверьте фото и описание",
@@ -26,7 +53,7 @@ def country_flag(code: str | None) -> str:
 
 def item_caption(it, *, watch_name: str = "", score: dict | None = None,
                  flags: list[str] | None = None, age_s: float | None = None,
-                 header: str = "", notes: list[str] | None = None) -> str:
+                 header: str = "", notes: list[str] | None = None, home: str = "DE") -> str:
     score = score or {}
     flags = flags or []
     badge = {"steal": "🔥 ", "deal": "💰 "}.get(score.get("tier") or "", "")
@@ -63,13 +90,21 @@ def item_caption(it, *, watch_name: str = "", score: dict | None = None,
                                                     if it.seller_reviews is not None else ""))
     elif it.seller_reviews == 0:
         seller.append("без отзывов")
-    flag = country_flag(it.extra.get("seller_country") if it.extra else None)
-    if flag:
-        seller.append(flag)
+    place, abroad = seller_place(it.extra, home)
+    if place:
+        seller.append("· " + place if seller else place)
     if it.seller_business:
         seller.append("бизнес")
     if seller:
         lines.append("Продавец: " + " ".join(seller))
+    extra = it.extra or {}
+    if abroad:
+        lines.append(abroad)
+    if extra.get("seller_holiday"):
+        lines.append("🏖 продавец в режиме отпуска — отправит не скоро")
+    last = extra.get("seller_last_login")
+    if last and now() - float(last) > 2 * 86400:
+        lines.append(f"🕒 продавец заходил {human_age(now() - float(last))} назад — может ответить не сразу")
     if score.get("margin") is not None:
         lines.append(f"💶 Маржа при перепродаже ≈ {fmt_money(score['margin'])}")
     for f in flags:

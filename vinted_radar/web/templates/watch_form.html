@@ -58,7 +58,7 @@
   <div class="grid form">
     <div><label>Мин. рейтинг (0–5)</label><input name="seller_min_rating" value="{{ w.seller_min_rating|num }}"></div>
     <div><label>Мин. отзывов</label><input name="seller_min_reviews" value="{{ w.seller_min_reviews|num }}"></div>
-    <div><label>Страны продавца</label><input name="seller_countries" value="{{ w.seller_countries|join(', ') }}" placeholder="напр. DE, AT, NL"></div>
+    <div><label>Страны продавца</label><input name="seller_countries" value="{{ w.seller_countries|join(', ') }}" placeholder="как в настройках; * — любые"></div>
     <div><label class="chk"><input type="checkbox" name="skip_business" {{ 'checked' if w.skip_business }}> Без бизнес-продавцов</label></div>
   </div>
   <div class="hint">Фильтры продавца требуют доп. запросов к Vinted (до 5 за опрос, кэш 7 дней).</div>

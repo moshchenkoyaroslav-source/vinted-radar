@@ -48,7 +48,11 @@ SETTING_LABELS = {
     "max_pages": ("Страниц при догрузке", "если пропущено много новых"),
     "session_rotate_min": ("Новая сессия каждые, мин", ""),
     "first_run": ("Первый проход", "silent — тихо; newest — прислать 1 самое новое"),
-    "seller_lookups_per_run": ("Проверок продавцов за опрос", "для фильтров по рейтингу/стране"),
+    "seller_lookups_per_run": ("Проверок продавцов за опрос", "профиль продавца: страна, город, рейтинг"),
+    "seller_countries": ("Страны продавца (для всех)", "DE — только Германия; «DE, AT»; пусто — любые"),
+    "skip_seller_holiday": ("Пропускать продавцов в отпуске", "всё равно не отправят скоро"),
+    "seller_max_offline_days": ("Продавец не заходил дольше, дн.", "не присылать; 0 — не важно"),
+    "seller_info_on_cards": ("Город продавца в карточках", "+1 запрос на находку, если лимит позволяет"),
     "quiet_hours": ("Тихие часы", "например 23:00-07:00, пусто — выкл."),
     "quiet_mode": ("Режим тихих часов", "hold — придут утром; silent — без звука; drop — не слать"),
     "digest_every_h": ("Дайджест каждые, ч", "для наблюдений в режиме «дайджест»"),
@@ -75,7 +79,9 @@ SETTING_LABELS = {
     "deep_checks_per_hour": ("Глубоких проверок в час", "каждая — 1 запрос к Vinted"),
     "ai_provider": ("Модель (необязательно)", "off — без модели; local — локальная через Ollama (бесплатно, без облака, см. README); claude — облачный Claude API"),
     "ai_local_url": ("Адрес Ollama", "http://127.0.0.1:11434 — если Ollama на этом же Pi"),
-    "ai_local_model": ("Локальная модель", "любая модель Ollama, понимающая фото: gemma3:4b, qwen2.5vl:3b…"),
+    "ai_local_model": ("Локальная модель", "понимающая фото: qwen3-vl:2b (легче и быстрее), gemma3:4b (точнее)"),
+    "ai_local_fast": ("Быстрый режим (для Pi)", "1 фото, короткий ответ; объявления — по шаблону"),
+    "ai_local_keep_alive": ("Держать модель в памяти", "30m — следующее фото без загрузки; 0 — сразу выгружать"),
     "ai_auto": ("AI-оценка автоматически", "off · steal · deals · all — на Pi с локальной моделью лучше off"),
     "ai_model": ("Модель Claude", "только для ai_provider = claude"),
     "ai_effort": ("Глубина Claude", "только для claude: low · medium · high"),
@@ -172,7 +178,7 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
     def feed_rows(state="matched", watch=None, tier=None, q=None, limit=48, offset=0, since=None):
         sql = ["""SELECT wi.watch_id, wi.state, wi.reason, wi.flags, wi.deal_pct, wi.tier, wi.median,
                   wi.created_at AS found_at, i.*, s.rating AS s_rating, s.reviews AS s_reviews,
-                  s.country AS s_country, w.data AS wdata
+                  s.country AS s_country, s.city AS s_city, w.data AS wdata
                   FROM watch_items wi JOIN items i ON i.id = wi.item_id
                   LEFT JOIN sellers s ON s.id = i.seller_id
                   LEFT JOIN watches w ON w.id = wi.watch_id WHERE 1=1"""]

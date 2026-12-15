@@ -15,6 +15,11 @@ DEFAULTS: dict = {
     "session_rotate_min": 60,
     "first_run": "silent",            # silent | newest
     "seller_lookups_per_run": 5,
+    # --- продавец: страна и активность (для быстрого оборота)
+    "seller_countries": "",           # для всех наблюдений: «DE» или «DE, AT»; пусто — любые
+    "skip_seller_holiday": True,      # продавец в режиме отпуска — не присылать
+    "seller_max_offline_days": 0,     # не заходил на Vinted дольше N дней — не присылать (0 — не важно)
+    "seller_info_on_cards": True,     # узнавать город и страну продавца для присылаемых находок
     "quiet_hours": "",                # "23:00-07:00"
     "quiet_mode": "hold",             # hold | silent | drop
     "digest_every_h": 3,
@@ -42,7 +47,9 @@ DEFAULTS: dict = {
     "deep_checks_per_hour": 10,
     "ai_provider": "off",             # off | local (Ollama) | claude — модель по желанию
     "ai_local_url": "http://127.0.0.1:11434",
-    "ai_local_model": "gemma3:4b",    # любая модель Ollama, понимающая фото
+    "ai_local_model": "gemma3:4b",    # любая модель Ollama, понимающая фото (лёгкая: qwen3-vl:2b)
+    "ai_local_fast": True,            # быстрый режим для Pi: 1 фото, короткий ответ, объявление по шаблону
+    "ai_local_keep_alive": "30m",     # сколько держать модель в памяти после запроса (0 — сразу выгружать)
     "ai_auto": "off",                 # off | steal | deals — автоматическая AI-оценка
     "ai_model": "claude-opus-5-5",    # только для ai_provider = claude
     "ai_effort": "medium",            # low | medium | high — глубина размышлений модели

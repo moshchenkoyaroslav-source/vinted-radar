@@ -23,7 +23,7 @@ from ..util import fmt_money, human_age, now
 from ..vinted.errors import VintedError
 from ..vinted.models import CONDITIONS
 from ..vinted.url_parser import UrlError, is_vinted_url, parse_vinted_url
-from .formatter import item_caption
+from .formatter import home_country, item_caption
 from .outbox import PermanentError, RetryLater
 from .schedule import parse_quiet
 
@@ -106,7 +106,7 @@ EDIT_FIELDS = {
     "resale_price": ("Цена перепродажи, €", "для расчёта маржи; «-» очистить"),
     "seller_min_rating": ("Мин. рейтинг продавца", "0–5 или «-»"),
     "seller_min_reviews": ("Мин. отзывов продавца", "число или «-»"),
-    "seller_countries": ("Страны продавца", "DE, AT, NL…; «-» любые"),
+    "seller_countries": ("Страны продавца", "DE, AT…; «*» — любые; «-» — как в общих настройках"),
     "name": ("Название", "текст"),
     "query": ("Текст поиска", "текст"),
 }
@@ -174,7 +174,8 @@ class TelegramService:
         text = item_caption(it, watch_name=payload.get("watch_name", ""),
                             score=payload.get("score"), flags=payload.get("flags"),
                             age_s=payload.get("age_s"), header=payload.get("header", ""),
-                            notes=payload.get("notes"))
+                            notes=payload.get("notes"),
+                            home=home_country(self.app.settings["domain"]))
         kb = self._item_kb(it, watch_id)
         try:
             if it.photo and self.app.settings["show_photo"]:
@@ -687,6 +688,7 @@ class TelegramService:
                 f"hot_likes_per_hour = {s['hot_likes_per_hour']}\n"
                 f"source = {s['source']} · max_pages = {s['max_pages']}\n"
                 f"show_photo = {s['show_photo']}\n"
+                f"seller_countries = {s['seller_countries'] or '— (любые)'}\n"
                 f"ai_provider = {s['ai_provider']} (off · local · claude)\n\n"
                 "Остальное — в веб-интерфейсе (/web).")
 
@@ -822,6 +824,9 @@ class TelegramService:
             lines.append(f"Локальная модель: {escape(str(s['ai_local_model']))} · "
                          f"{escape(str(s['ai_local_url']))}")
             lines.append("Бесплатно и без облака; на Raspberry Pi ответ — 1–3 минуты.")
+            lines.append("Быстрый режим: " + ("вкл. (1 фото, короткий ответ, объявление по шаблону)"
+                                              if ai.fast else "выкл.")
+                         + " — /settings ai_local_fast on|off")
         else:
             lines.append(f"Claude: {escape(str(s['ai_model']))} · глубина {escape(str(s['ai_effort']))}")
             lines.append(f"Сегодня потрачено ${ai.spent_today():.2f} из ${float(s['ai_daily_budget_usd']):g}")

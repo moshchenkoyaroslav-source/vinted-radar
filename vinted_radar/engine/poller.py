@@ -11,7 +11,7 @@ from ..util import norm_text, now
 from ..vinted.errors import ApiChanged, Blocked, NetworkError, RateLimited, VintedError
 from ..vinted.models import Item
 from .dictionaries import DAMAGE_TERMS, FAKE_TERMS
-from .filters import Verdict, evaluate, find_terms
+from .filters import Verdict, evaluate, find_terms, parse_countries
 from .idclock import IdClock
 from .risk import scam_signals
 from .scoring import Score, Scorer, likes_per_hour
@@ -259,13 +259,19 @@ class Poller:
         return await self.client.search(w, page)
 
     # ------------------------------------------------------------ решение по объявлению
+    def _seller_opts(self) -> dict:
+        return {"countries": parse_countries(self.s["seller_countries"]),
+                "skip_holiday": bool(self.s["skip_seller_holiday"]),
+                "max_offline_days": float(self.s["seller_max_offline_days"] or 0)}
+
     async def _judge(self, w: Watch, it: Item, block, hidden, age, budget) -> tuple[Verdict, Score]:
         self._apply_known_seller(it)
-        verdict = evaluate(it, w, block, age, hidden)
+        opts = self._seller_opts()
+        verdict = evaluate(it, w, block, age, hidden, **opts)
         if verdict.ok and verdict.needs_seller and it.seller_id and budget["lookups"] > 0:
             budget["lookups"] -= 1
             if await self._lookup_seller(it):
-                verdict = evaluate(it, w, block, age, hidden)
+                verdict = evaluate(it, w, block, age, hidden, **opts)
         if verdict.ok and verdict.needs_seller:
             verdict.flags.append("seller?")
         sc = self.scorer.score(it, w)
@@ -275,6 +281,14 @@ class Poller:
         if verdict.ok and w.min_deal_pct is not None and (sc.deal_pct is None
                                                            or sc.deal_pct < w.min_deal_pct):
             verdict.reject(f"скидка к рынку {sc.deal_pct or 0:.0f}% < {w.min_deal_pct:g}%")
+        # находка уйдёт в Telegram: узнаём, откуда продавец (если запросы ещё остались)
+        if (verdict.ok and self.s["seller_info_on_cards"] and it.seller_id and not w.seller_id
+                and not it.extra.get("seller_known") and budget["lookups"] > 0):
+            budget["lookups"] -= 1
+            if await self._lookup_seller(it):
+                again = evaluate(it, w, block, age, hidden, **opts)
+                if not again.ok:                 # например, продавец в отпуске
+                    verdict = again
         return verdict, sc
 
     # ------------------------------------------------------------ подешевевшие

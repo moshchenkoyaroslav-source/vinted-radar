@@ -115,6 +115,12 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX ph_created ON photo_hashes(created_at);
     """,
+    # 4 — где продавец и насколько активен (для быстрого оборота)
+    """
+    ALTER TABLE sellers ADD COLUMN city TEXT;
+    ALTER TABLE sellers ADD COLUMN holiday INTEGER;
+    ALTER TABLE sellers ADD COLUMN last_login REAL;
+    """,
 ]
 
 
@@ -353,11 +359,14 @@ class Database:
     def save_seller(self, d: dict) -> None:
         rep = d.get("feedback_reputation")
         rating = round(float(rep) * 5, 2) if isinstance(rep, (int, float)) and rep <= 1 else rep
+        city = d.get("city") if d.get("expose_location", True) is not False else None
         self.x("""INSERT OR REPLACE INTO sellers(id, login, country, rating, reviews, business,
-                  items, checked_at) VALUES(?,?,?,?,?,?,?,?)""",
-               (int(d["id"]), d.get("login"), d.get("country_iso_code") or d.get("country"),
+                  items, checked_at, city, holiday, last_login) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+               (int(d["id"]), d.get("login"),
+                d.get("country_iso_code") or d.get("country_code") or d.get("country"),
                 rating, d.get("feedback_count"), _b(d.get("business")),
-                d.get("item_count"), now()))
+                d.get("item_count"), now(), (city or "").strip() or None,
+                _b(d.get("is_on_holiday")), _ts(d.get("last_loged_on_ts") or d.get("last_loged_on"))))
 
     # ------------------------------------------------------------ блок-лист
     def blocklist(self):
@@ -436,7 +445,28 @@ def apply_seller(it: Item, s) -> None:
         it.seller_business = bool(s["business"])
     if s["country"]:
         it.extra["seller_country"] = s["country"]
+    keys = s.keys()
+    if "city" in keys and s["city"]:
+        it.extra["seller_city"] = s["city"]
+    if "holiday" in keys and s["holiday"]:
+        it.extra["seller_holiday"] = True
+    if "last_login" in keys and s["last_login"]:
+        it.extra["seller_last_login"] = s["last_login"]
+    it.extra["seller_known"] = True
     it.seller_login = it.seller_login or s["login"]
+
+
+def _ts(v) -> float | None:
+    """Время последнего входа: число или ISO-строка Vinted."""
+    if v in (None, ""):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) / (1000 if v > 1e12 else 1)
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 
 
 def _search_key(w: Watch) -> tuple:

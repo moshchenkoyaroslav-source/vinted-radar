@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from ..util import norm_text
+from ..util import norm_text, now
 from ..vinted.models import CONDITIONS, Item
 from .dictionaries import DAMAGE_TERMS, FAKE_TERMS
 from .synonyms import SYNONYMS
@@ -80,8 +80,30 @@ def size_matches(item_size: str | None, wanted: list[str]) -> bool:
     return any(f" {norm_text(w)} " in s for w in wanted if norm_text(w))
 
 
+def effective_countries(w: Watch, default: list[str] | None = None) -> list[str]:
+    """Страны продавца для наблюдения: свои, иначе общие из настроек. «*» — любые.
+    Для наблюдения за конкретным продавцом страна не проверяется."""
+    if w.seller_id:
+        return []
+    own = [c for c in w.seller_countries if c]
+    if own:
+        return [] if any(c in ("*", "ANY", "ЛЮБЫЕ") for c in own) else own
+    return list(default or [])
+
+
+def parse_countries(text) -> list[str]:
+    if isinstance(text, (list, tuple)):
+        parts = text
+    else:
+        parts = str(text or "").replace(";", ",").replace(" ", ",").split(",")
+    return [p.strip().upper() for p in parts if p.strip()]
+
+
 def evaluate(item: Item, w: Watch, block: Blocklist | None = None,
-             age_s: float | None = None, hidden: set[int] | None = None) -> Verdict:
+             age_s: float | None = None, hidden: set[int] | None = None, *,
+             countries: list[str] | None = None, skip_holiday: bool = False,
+             max_offline_days: float = 0) -> Verdict:
+    """countries — общие страны продавца из настроек (у наблюдения могут быть свои)."""
     v = Verdict()
     block = block or Blocklist()
     text = norm_text(f"{item.title} {item.brand or ''}")
@@ -134,11 +156,20 @@ def evaluate(item: Item, w: Watch, block: Blocklist | None = None,
     if w.max_age_hours and age_s is not None and age_s > w.max_age_hours * 3600:
         v.reject(f"старое объявление (≈{age_s / 3600:.0f} ч), поднято в выдаче")
 
-    seller_rules = (w.seller_min_rating is not None or w.seller_min_reviews is not None
-                    or w.skip_business or w.seller_countries)
-    if seller_rules:
-        known = item.seller_rating is not None or item.seller_reviews is not None
-        if not known and not item.extra.get("seller_country"):
+    _seller_rules(v, item, w, effective_countries(w, countries), skip_holiday, max_offline_days)
+    return v
+
+
+def _seller_rules(v: Verdict, item: Item, w: Watch, countries: list[str], skip_holiday: bool,
+                  max_offline_days: float) -> None:
+    """Правила о продавце. Чего не знаем — помечаем needs_seller (радар спросит профиль)."""
+    extra = item.extra or {}
+    known = bool(extra.get("seller_known")) or item.seller_rating is not None \
+        or item.seller_reviews is not None
+    rating_rules = (w.seller_min_rating is not None or w.seller_min_reviews is not None
+                    or w.skip_business)
+    if rating_rules:
+        if not known:
             v.needs_seller = True
         else:
             if w.seller_min_rating is not None and (item.seller_rating or 0) < w.seller_min_rating:
@@ -147,7 +178,17 @@ def evaluate(item: Item, w: Watch, block: Blocklist | None = None,
                 v.reject(f"отзывов {item.seller_reviews or 0} < {w.seller_min_reviews}")
             if w.skip_business and item.seller_business:
                 v.reject("бизнес-продавец")
-            country = item.extra.get("seller_country")
-            if w.seller_countries and country and country.upper() not in w.seller_countries:
-                v.reject(f"страна продавца {country}")
-    return v
+    country = (extra.get("seller_country") or "").upper()
+    if countries:
+        if not country:
+            v.needs_seller = True
+        elif country not in countries:
+            v.reject(f"продавец из другой страны ({country})")
+    if skip_holiday and extra.get("seller_holiday"):
+        v.reject("продавец в режиме отпуска")
+    if max_offline_days:
+        last = extra.get("seller_last_login")
+        if not last:
+            v.needs_seller = True
+        elif now() - float(last) > max_offline_days * 86400:
+            v.reject(f"продавец не заходил {(now() - float(last)) / 86400:.0f} дн.")

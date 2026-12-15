@@ -35,6 +35,7 @@ UNKNOWN_PRICE = (8.0, 40.0)          # для незнакомой модели 
 PROVIDERS = ("off", "local", "claude")
 LOCAL_MAX_PHOTOS = 2                 # локальная модель на Pi медленная: не больше двух фото
 LOCAL_IMAGE_SIDE = 768
+LOCAL_FAST_SIDE = 512                # быстрый режим: меньше картинка — меньше токенов у Qwen-VL
 LOCAL_TIMEOUT = 600
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 MAX_PHOTOS = 4
@@ -128,6 +129,23 @@ authenticity_checks — что быстро проверить на месте, 
 Пиши по-русски, кратко. Не выдумывай: если бренд не виден и не узнаётся уверенно, brand=null и \
 низкая уверенность. Если на фото не вещь для продажи, is_item=false."""
 
+# Быстрый режим для Raspberry Pi: только то, что нужно для поиска цены. Короткий промпт и ответ
+# экономят больше всего времени — на Pi модель пишет всего несколько слов в секунду.
+_LITE_KEYS = ("is_item", "summary", "brand", "model", "category_ru", "size_on_label",
+              "search_query", "broad_query", "confidence")
+IDENTIFY_SCHEMA_LITE = {
+    "type": "object",
+    "properties": {k: IDENTIFY_SCHEMA["properties"][k] for k in _LITE_KEYS},
+    "required": list(_LITE_KEYS),
+    "additionalProperties": False,
+}
+
+IDENTIFY_SYSTEM_LITE = """Определи вещь на фото для поиска на vinted.de. brand — бренд с бирки или \
+логотипа, null, если не виден. model — модель или линейка. size_on_label — размер с ярлыка. \
+search_query — 2–5 слов: бренд, модель, тип вещи, без размера и цвета (например «carhartt detroit \
+jacket», «nike air max 90»). broad_query — бренд и тип вещи. summary — одно короткое предложение \
+по-русски. Не выдумывай. Если на фото не вещь, is_item=false."""
+
 LISTING_SCHEMA = {
     "type": "object",
     "properties": {
@@ -199,6 +217,11 @@ class AiAdvisor:
     @property
     def provider(self) -> str:
         return str(self.s["ai_provider"]).strip().lower()
+
+    @property
+    def fast(self) -> bool:
+        """Быстрый режим локальной модели (для Raspberry Pi)."""
+        return self.provider == "local" and bool(self.s["ai_local_fast"])
 
     @property
     def is_local(self) -> bool:
@@ -380,8 +403,11 @@ class AiAdvisor:
                          system: str) -> tuple[dict, float, str]:
         """Ollama /api/chat: фото — base64 JPEG, ответ — по JSON-схеме (structured outputs)."""
         import aiohttp
+        short = schema is IDENTIFY_SCHEMA_LITE
+        fast = bool(self.s["ai_local_fast"])
+        side = LOCAL_FAST_SIDE if fast else LOCAL_IMAGE_SIDE
         images: list[str] = []
-        for p in photos[:LOCAL_MAX_PHOTOS]:
+        for p in photos[:1 if fast else LOCAL_MAX_PHOTOS]:
             try:
                 if isinstance(p, dict):
                     data = base64.b64decode(p["data"])
@@ -392,14 +418,18 @@ class AiAdvisor:
             except Exception as e:  # noqa: BLE001 — оценим по тексту
                 log.info("AI: фото %s не загрузилось: %s", str(p)[:60], e)
                 continue
-            images.append(base64.b64encode(_to_jpeg(data, LOCAL_IMAGE_SIDE)).decode())
+            images.append(base64.b64encode(_to_jpeg(data, side)).decode())
         if photos and not images:
             text += "\n\n(Фото загрузить не удалось.)"
         user: dict = {"role": "user", "content": text}
         if images:
             user["images"] = images
-        body = {"model": model, "stream": False, "format": schema,
-                "options": {"temperature": 0.2, "num_predict": 2000},
+        options: dict = {"temperature": 0.2, "num_predict": 400 if short else 2000}
+        if fast:
+            # маленький контекст — меньше памяти и быстрее; для «что на фото» хватает 3 тыс. токенов
+            options["num_ctx"] = 3072 if short else 6144
+        body = {"model": model, "stream": False, "format": schema, "options": options,
+                "keep_alive": str(self.s["ai_local_keep_alive"] or "30m"),
                 "messages": [{"role": "system", "content": system}, user]}
         url = str(self.s["ai_local_url"]).rstrip("/") + "/api/chat"
         try:
@@ -461,6 +491,11 @@ class AiAdvisor:
         text = "Что это за вещь? Помоги оценить её для перепродажи на Vinted в Германии."
         if hint.strip():
             text += f"\nПодсказка пользователя: {hint.strip()[:300]}"
+        if self.fast:
+            res = await self._guarded("identify", 0, text, blocks[:1], IDENTIFY_SCHEMA_LITE,
+                                      IDENTIFY_SYSTEM_LITE)
+            res["verdict"] = _fill_defaults(res["verdict"], IDENTIFY_SCHEMA)
+            return res
         return await self._guarded("identify", 0, text, blocks, IDENTIFY_SCHEMA, IDENTIFY_SYSTEM)
 
     # ------------------------------------------------------------ объявление для перепродажи
@@ -473,7 +508,7 @@ class AiAdvisor:
                 return old
         if not self.db.item(iid):
             raise AiError("объявления нет в базе")
-        if not self.available:
+        if not self.available or self.fast:      # на Pi длинный немецкий текст — это минуты
             return self.template_listing(iid)
         try:
             text, photos = await self._context(iid)
@@ -527,7 +562,7 @@ class AiAdvisor:
     async def listing_from_photo(self, images: list[bytes], ident: dict | None = None,
                                  price=None, hint: str = "") -> dict:
         """Объявление по фото с блошиного рынка (после identify и проверки цены)."""
-        if not self.available:
+        if not self.available or self.fast:
             return self.template_from_photo(ident, price)
         blocks = [{"data": base64.b64encode(b).decode(), "media_type": _media_type(b)}
                   for b in images[:MAX_PHOTOS]]

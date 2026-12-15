@@ -105,12 +105,13 @@ class FakeOllama:
         return f"http://127.0.0.1:{port}"
 
 
-def local_ai(db, url):
+def local_ai(db, url, fast=False):
     s, client, *_ = setup(db)
     s.set("ai_provider", "local")
     s.set("ai_local_url", url)
     s.set("ai_local_model", "gemma3:4b")
     s.set("ai_daily_budget_usd", 0)               # бюджет облака к локальной модели не относится
+    s.set("ai_local_fast", fast)
     return AiAdvisor(db, s, vinted=client, scorer=Scorer(db, s)), s, client
 
 
@@ -179,3 +180,36 @@ def test_local_needs_model_name(db):
     assert "ai_local_model" in ai.setup_problem()
     s.set("ai_provider", "gpt")
     assert "неизвестный" in ai.setup_problem()
+
+
+def test_local_fast_mode(db):
+    """Быстрый режим для Pi: одно фото 512 px, короткая схема, маленький контекст,
+    модель остаётся в памяти; объявление — по шаблону, без долгого текста от модели."""
+    from vinted_radar.ai import IDENTIFY_SCHEMA_LITE
+
+    async def go():
+        srv = FakeOllama()
+        url = await srv.start()
+        try:
+            ai, s, client = local_ai(db, url, fast=True)
+            assert ai.fast
+            srv.reply = {k: IDENT[k] for k in IDENTIFY_SCHEMA_LITE["properties"]}
+            res = await ai.identify([jpeg(), jpeg((0, 0, 0))])
+            body = srv.requests[0]
+            assert body["format"] == IDENTIFY_SCHEMA_LITE and len(body["messages"][0]["content"]) < 600
+            assert len(body["messages"][1]["images"]) == 1
+            from PIL import Image
+            im = Image.open(io.BytesIO(base64.b64decode(body["messages"][1]["images"][0])))
+            assert max(im.size) <= 512
+            assert body["options"]["num_ctx"] == 3072 and body["options"]["num_predict"] == 400
+            assert body["keep_alive"] == "30m"
+            v = res["verdict"]
+            assert v["search_query"] == "carhartt detroit jacket" and v["details"] == []
+            add_item(db)
+            res = await ai.listing(500)
+            assert res["model"] == "шаблон" and len(srv.requests) == 1     # без запроса к модели
+            res = await ai.listing_from_photo([jpeg()], {"verdict": IDENT})
+            assert res["model"] == "шаблон" and len(srv.requests) == 1
+        finally:
+            await srv.runner.cleanup()
+    run(go())
