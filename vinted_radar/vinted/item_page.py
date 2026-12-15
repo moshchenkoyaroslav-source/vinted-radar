@@ -28,6 +28,12 @@ def parse_item_page(page: str) -> dict:
         return None
 
     out["favourites"] = num("favourite_count", "favouriteCount")
+    for key, names in (("catalog_id", ("catalog_id", "catalogId")), ("brand_id", ("brand_id", "brandId"))):
+        for k in names:
+            m = re.search(r'"%s"\s*:\s*"?(\d+)"?' % k, text)
+            if m:
+                out[key] = int(m.group(1))
+                break
     out["views"] = num("view_count", "viewCount")
     closed = flag("is_closed", "isClosed")
     reserved = flag("is_reserved", "isReserved")

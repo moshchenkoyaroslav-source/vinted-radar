@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+{% block title %}Аналитика · vinted-radar{% endblock %}
+{% block content %}
+<div class="row" style="justify-content:space-between">
+  <h1>📊 Стоит ли перепродавать</h1>
+  <div class="row">
+    {% for d in [30, 90, 180, 365] %}<a class="chip {{ 'on' if d == days }}" href="/analytics?days={{ d }}{% if seg %}&seg={{ seg|urlencode }}{% endif %}">{{ d }} дн.</a>{% endfor %}
+    <a class="btn sm" href="/export/dataset.zip" title="CSV-таблицы и описание столбцов — для Excel, pandas, Jupyter">⬇️ Данные (zip)</a>
+  </div>
+</div>
+
+<section class="panel verdict v-{{ summary.verdict }}">
+  <h2 style="margin-top:0">{{ summary.headline }}</h2>
+  {% for l in summary.lines %}<p class="{{ 'muted' if loop.first }}" style="margin:4px 0">{{ l }}</p>{% endfor %}
+</section>
+
+<div class="tiles">
+  <div class="tile"><span class="muted">В неделю, если делать по плану</span><b>{{ '%.0f'|format(summary.weekly_profit) }} €</b><span class="muted">при {{ values.hours_per_week|num }} ч в неделю</span></div>
+  <div class="tile"><span class="muted">В час вашего времени</span><b>{{ '%.0f'|format(summary.hourly) }} €</b><span class="muted">цель {{ values.hourly_target|num }} €/ч</span></div>
+  <div class="tile"><span class="muted">Денег в обороте</span><b>{{ '%.0f'|format(summary.capital) }} €</b><span class="muted">на закупку, пока вещи продаются</span></div>
+  <div class="tile"><span class="muted">Данные</span><b>{{ summary.sold_total }} / {{ summary.sample_total }}</b><span class="muted">продано из выборки · {{ '%.0f'|format(summary.days_collected) }} дн.</span></div>
+</div>
+
+{% if curve %}
+<section class="panel">
+  <h2 style="margin-top:0">Как быстро продаётся{% if sel %}: {{ sel.title }}{% endif %}</h2>
+  <p class="muted" style="margin-top:0">Доля проданных вещей к N-му дню после выкладки. Вещи, которые ещё висят, тоже учтены (метод Каплана–Мейера) — поэтому кривая честная, даже пока данные копятся.</p>
+  {{ curve|safe }}
+  <details class="table-view"><summary>Таблицей</summary>
+    <table><tr><th>Сегмент</th><th>за 1 день</th><th>за 3 дня</th><th>за 7 дней</th><th>за 14 дней</th><th>за 30 дней</th><th>вещей</th></tr>
+    {% for g in shown %}<tr><td>{{ g.title }}</td>
+      {% for d in [1, 3, 7, 14, 30] %}{% set ns = namespace(v=0) %}{% for t, v in g.sold_curve() %}{% if t <= d %}{% set ns.v = v %}{% endif %}{% endfor %}<td>{{ '%.0f'|format(ns.v * 100) }} %{% if d > g.follow %} <span class="muted" title="так долго ещё не наблюдали">?</span>{% endif %}</td>{% endfor %}
+      <td>{{ g.n }}</td></tr>{% endfor %}
+    </table></details>
+</section>
+{% endif %}
+
+{% if sel %}
+<section class="panel">
+  <div class="row" style="justify-content:space-between"><h2 style="margin:0">{{ V[sel.verdict] }} {{ sel.title }}</h2><a class="btn sm" href="/analytics?days={{ days }}">← все сегменты</a></div>
+  <p>{{ sel.reason }}</p>
+  <div class="tiles">
+    <div class="tile"><span class="muted">Цена объявлений (медиана)</span><b>{{ sel.ask_median|money }}</b><span class="muted">выгодно — до {{ sel.ask_p25|money }} (нижние 25 %)</span></div>
+    <div class="tile"><span class="muted">Цена продажи (медиана)</span><b>{{ sel.sold_median|money }}</b><span class="muted">{% if sel.sold_ci %}95 %: {{ sel.sold_ci[0]|money }} – {{ sel.sold_ci[1]|money }}{% else %}мало продаж для интервала{% endif %}</span></div>
+    <div class="tile"><span class="muted">Половина уходит за</span><b>{% if sel.days_median is not none %}{{ '%.1f'|format(sel.days_median) }} дн.{% else %}—{% endif %}</b><span class="muted">за 30 дней — {% if sel.p30 is not none %}{{ '%.0f'|format(sel.p30 * 100) }} %{% if sel.p30_ci %} ({{ '%.0f'|format(sel.p30_ci[0] * 100) }}–{{ '%.0f'|format(sel.p30_ci[1] * 100) }} %){% endif %}{% else %}—{% endif %}</span></div>
+    <div class="tile"><span class="muted">Снижали цену до продажи</span><b>{% if sel.cut_before_sale is not none %}{{ '%.0f'|format(sel.cut_before_sale * 100) }} %{% else %}—{% endif %}</b><span class="muted">удалено без продажи: {{ sel.deleted }}</span></div>
+    <div class="tile"><span class="muted">♥ у проданных / непроданных</span><b>{{ sel.likes_sold|num if sel.likes_sold is not none else '—' }} / {{ sel.likes_unsold|num if sel.likes_unsold is not none else '—' }}</b><span class="muted">медиана лайков</span></div>
+  </div>
+  {% if sel.econ %}{% set e = sel.econ %}
+  <h3>Если перепродавать</h3>
+  <table class="econ">
+    <tr><td>Купить на 💰-уровне (на {{ values.deal_pct|num }} % ниже медианы)</td><td>{{ e.buy|money }}</td></tr>
+    <tr><td>+ защита покупателя (0,70 € + 5 %), доставка к вам {{ values.default_shipping|num }} €, упаковка {{ values.packaging_cost|num }} €</td><td>= {{ e.buy_total|money }}</td></tr>
+    <tr><td>Продать: медиана продаж минус торг {{ values.haggle_pct|num }} % (продавец на Vinted комиссию не платит)</td><td>{{ e.sell|money }}</td></tr>
+    <tr><td><b>Прибыль с вещи</b> · с учётом риска не продать за месяц</td><td><b>{{ e.profit|money }}</b> · {{ e.expected|money }}</td></tr>
+    <tr><td>В час (при {{ values.flip_minutes|num }} мин на вещь) · отдача на вложенное</td><td>{{ '%.0f'|format(e.per_hour) }} €/ч · {{ '%.0f'|format(e.roi * 100) }} %</td></tr>
+    <tr><td>Объявлений по цене покупки — в неделю (успеете взять примерно четверть)</td><td>{{ '%.1f'|format(e.deals_week) }}</td></tr>
+  </table>
+  {% endif %}
+  {% if buckets %}
+  <h3>Цена решает: продано за 7 дней в зависимости от цены выкладки</h3>
+  <p class="muted" style="margin-top:0">Цена относительно медианы объявлений той же модели (если модель узнал, иначе — бренда). Помогает выбрать цену для своей продажи.</p>
+  {{ buckets|safe }}
+  <details class="table-view"><summary>Таблицей</summary><table><tr><th>Цена</th><th>вещей</th><th>за 7 дней</th><th>за 30 дней</th></tr>
+    {% for lbl, n, p7, p30 in sel.buckets %}<tr><td>{{ lbl }}</td><td>{{ n }}</td><td>{{ '%.0f'|format(p7 * 100) }} %</td><td>{{ '%.0f'|format(p30 * 100) }} %</td></tr>{% endfor %}</table></details>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="panel">
+  <h2 style="margin-top:0">Сегменты</h2>
+  {% if segs %}
+  <div class="scroll-x"><table class="segs">
+    <tr><th>Вывод</th><th>Бренд и модель</th><th title="вещей в выборке · из них продано">n · продано</th><th>за 7 / 30 дн.</th><th>половина за</th><th>цена объявл.</th><th>цена продажи</th><th>покупать до</th><th>прибыль</th><th>€/ч</th></tr>
+    {% for g in segs %}
+    <tr class="{{ 'muted' if g.verdict == 'data' }}">
+      <td title="{{ g.reason }}">{{ V[g.verdict] }}</td>
+      <td><a href="/analytics?days={{ days }}&seg={{ g.key|urlencode }}">{{ g.title }}</a></td>
+      <td>{{ g.n }} · {{ g.sold }}</td>
+      <td>{% if g.p7 is not none %}{{ '%.0f'|format(g.p7 * 100) }} / {{ '%.0f'|format(g.p30 * 100) }} %{% else %}—{% endif %}</td>
+      <td>{% if g.days_median is not none %}{{ '%.1f'|format(g.days_median) }} дн.{% else %}—{% endif %}</td>
+      <td>{{ g.ask_median|money }}</td>
+      <td>{{ g.sold_median|money }}</td>
+      <td>{{ g.econ.buy|money if g.econ else '—' }}</td>
+      <td>{{ g.econ.expected|money if g.econ else '—' }}</td>
+      <td>{{ '%.0f'|format(g.econ.per_hour) if g.econ else '—' }}</td>
+    </tr>{% endfor %}
+  </table></div>
+  <p class="hint">Вывод появляется, когда в сегменте ≥ {{ MIN_SAMPLE }} вещей и ≥ {{ MIN_SOLD }} продаж. Модели узнаю по названию (Detroit, Nuptse, 501…).</p>
+  {% else %}
+  <p class="muted">Данных пока нет. Включите сбор по 3–5 брендам ниже — первые выводы через 1–2 недели.</p>
+  {% endif %}
+</section>
+
+{% if finds %}
+<section class="panel">
+  <h2 style="margin-top:0">Продаются ли находки радара</h2>
+  <p>Из {{ finds.n }} находок 💰/🔥 продано {{ finds.sold }}{% if finds.p7 is not none %}: за 7 дней — {{ '%.0f'|format(finds.p7 * 100) }} %, за 30 — {{ '%.0f'|format(finds.p30 * 100) }} %{% endif %}{% if finds.days_median is not none %}, половина ушла за {{ '%.1f'|format(finds.days_median) }} дн.{% endif %}.</p>
+  <p class="hint">Если выгодные находки уходят быстрее рынка — радар действительно находит то, что надо брать сразу. Если медленнее — «выгодные» часто с подвохом.</p>
+</section>
+{% endif %}
+
+<section class="panel" id="collect">
+  <h2 style="margin-top:0">Сбор данных</h2>
+  <p class="muted" style="margin-top:0">📊-наблюдение смотрит все новые вещи бренда без фильтров и ничего не присылает. Часть вещей попадает в выборку: их страницу я перепроверяю через 6 ч, 1, 2, 4, 7, 14 и 30 дней — продано, удалено или висит, по какой цене. Без входа в аккаунт, как обычный посетитель.</p>
+  <div class="tiles">
+    <div class="tile"><span class="muted">В выборке</span><b>{{ st.total }}</b><span class="muted">висит {{ st.by.get('active', 0) + st.by.get('reserved', 0) }} · продано {{ st.by.get('sold', 0) }} · удалено {{ st.by.get('deleted', 0) }} · 30 дн. прошло {{ st.by.get('expired', 0) }}</span></div>
+    <div class="tile"><span class="muted">Новых за сутки</span><b>{{ st.enrolled_24h }}</b><span class="muted">норма {{ values.research_sample_per_day|num }} в день</span></div>
+    <div class="tile"><span class="muted">Перепроверок за час</span><b>{{ st.checks_last_hour }}</b><span class="muted">лимит {{ values.research_checks_per_hour|num }}/ч · ждут {{ st.due }}</span></div>
+    <div class="tile"><span class="muted">Запросов к Vinted</span><b>≈ {{ '%.0f'|format(budget.total) }}/ч</b><span class="muted">из них данные ≈ {{ '%.0f'|format(budget.research) }}</span></div>
+  </div>
+  {% if st.due > values.research_checks_per_hour * 3 %}<div class="alert warn">Не успеваю перепроверять: в очереди {{ st.due }}. Уменьшите «Вещей в выборку в день» или увеличьте «Перепроверок в час» в <a href="/settings">настройках</a>.</div>{% elif need_h > values.research_checks_per_hour %}<div class="alert warn">При нынешнем наборе нужно ≈ {{ '%.0f'|format(need_h) }} перепроверок в час, а лимит {{ values.research_checks_per_hour|num }}. Очередь будет расти.</div>{% endif %}
+  {% if st.watches %}
+  <table>{% for w in st.watches %}<tr class="{{ 'on' if started == w.id|string }}"><td>{{ w.name }}</td><td class="muted">раз в {{ w.interval_min|num }} мин</td>
+    <td><form method="post" action="/analytics/research/{{ w.id }}/stop" style="margin:0"><button class="sm">Остановить</button></form></td></tr>{% endfor %}</table>
+  {% endif %}
+  <form method="post" action="/analytics/research" class="row" style="margin-top:10px">
+    <input name="brand" id="research-brand" placeholder="Бренд, например Carhartt" list="research-brands" style="max-width:280px" required>
+    <datalist id="research-brands">{% for b in brands %}<option value="{{ b }}">{% endfor %}</datalist>
+    <button class="primary">📊 Собирать данные</button>
+  </form>
+  <div class="chips" data-fill="research-brand">{% for b in brands[:12] %}<button type="button" class="chip" data-v="{{ b }}">{{ b }}</button>{% endfor %}</div>
+  <p class="hint">Начните с 3–5 брендов, которые хотите перепродавать. Каждый бренд — ≈ 3 запроса в час на поиск плюс общие перепроверки.</p>
+</section>
+
+<section class="panel" id="yours">
+  <h2 style="margin-top:0">Ваши цифры</h2>
+  {% if saved %}<div class="alert">Сохранено — пересчитал.</div>{% endif %}
+  <form method="post" action="/analytics/settings" class="grid stats">
+    {% for k in keys %}<label>{{ labels[k][0] }}<input name="{{ k }}" value="{{ values[k]|num }}" inputmode="decimal">{% if labels[k][1] %}<small class="muted">{{ labels[k][1] }}</small>{% endif %}</label>{% endfor %}
+    <div><button class="primary" style="margin-top:30px">Пересчитать</button></div>
+  </form>
+  {% if summary.own %}<p>Ваши реальные продажи со склада: {{ summary.own.n }}, в среднем {{ '%.0f'|format(summary.own.avg_profit) }} € с вещи. Сравнивайте с прогнозом — если сильно расходится, поправьте минуты на вещь или торг.</p>{% endif %}
+</section>
+
+<details class="panel">
+  <summary><b>Как это считается и чего данные не знают</b></summary>
+  <ul>
+    <li><b>Цена продажи</b> — последняя цена на странице проданной вещи. Торг в личке и «Предложить цену» Vinted не показывает, поэтому это верхняя граница; из неё вычитается ваш «торг при продаже».</li>
+    <li><b>Время продажи</b> Vinted не показывает. Беру середину между последней проверкой «висит» и первой «продано» — поэтому первые проверки частые.</li>
+    <li><b>Удалено ≠ продано.</b> Вещь могли продать мимо Vinted или просто убрать — такие считаются «не продано по крайней мере N дней».</li>
+    <li><b>Выборка случайная</b> из всех новых объявлений бренда (без фильтра цены), чтобы не перекосить рынок. Находки радара анализируются отдельно.</li>
+    <li><b>Интервалы.</b> Для долей — формула Гринвуда, для медианной цены — бутстрэп. Широкий интервал = мало данных.</li>
+    <li>Сырые данные — кнопка «⬇️ Данные (zip)»; описание столбцов внутри (DATA.md) и в репозитории — <code>docs/DATA.md</code>, ноутбук — <code>analysis/</code>.</li>
+  </ul>
+</details>
+{% endblock %}

@@ -46,6 +46,7 @@ class Watch:
     seller_id: int | None = None          # наблюдение за всеми новыми вещами продавца
     seller_login: str = ""
     order: str = "newest_first"           # relevance — для разовой проверки цены
+    research: bool = False                # 📊 сбор данных: всё сохранять, не фильтровать, не слать
 
     # ---------------------------------------------------------------- JSON
     def to_json(self) -> str:

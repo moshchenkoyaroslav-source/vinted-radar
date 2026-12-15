@@ -63,3 +63,86 @@ def step_line(points: list[tuple[float, float]], width: int = 640, height: int =
     out.append(f'<text x="2" y="{height - 2}" font-size="10" fill="currentColor" opacity=".6">'
                f"{y0:g}{unit}</text></svg>")
     return "".join(out)
+
+
+# ------------------------------------------------------------------ 📊 аналитика
+SERIES = ["var(--s1)", "var(--s2)", "var(--s3)"]     # не больше трёх линий на графике
+
+
+def sold_curve(series: list[dict], days: int = 30) -> str:
+    """Доля проданных к дню N (1 − Каплан–Мейер). series: [{name, curve, until}], ≤ 3.
+
+    curve — [(день, доля_проданных)], until — до какого дня есть наблюдения. Линии — SVG,
+    растянутый по блоку; подписи — обычный HTML, чтобы текст не масштабировался."""
+    import json
+    series = [s for s in series if s.get("curve") is not None][:3]
+    if not series:
+        return ""
+
+    def px(d):          # % по горизонтали
+        return min(max(d, 0), days) / days * 100
+
+    def py(v):          # % сверху
+        return (1 - v) * 100
+
+    out = [f'<figure class="viz km" data-days="{days}">']
+    if len(series) > 1:
+        out.append('<div class="legend">' + "".join(
+            f'<span><i class="key" style="background:{SERIES[i]}"></i>{escape(s["name"])}</span>'
+            for i, s in enumerate(series)) + "</div>")
+    out.append('<div class="km-plot"><div class="km-area" tabindex="0" role="img" '
+               'aria-label="Доля проданных по дням; стрелками — по дням">')
+    svg = ['<svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">']
+    for v in (0, 0.25, 0.5, 0.75, 1):
+        y = py(v) * 10
+        svg.append(f'<line class="grid{" base" if v == 0 else ""}" x1="0" x2="1000" y1="{y:.1f}" '
+                   f'y2="{y:.1f}" vector-effect="non-scaling-stroke"/>')
+        out.append(f'<span class="yt" style="top:{py(v):.2f}%">{v * 100:.0f} %</span>')
+    for d in (0, 7, 14, 21, 30):
+        if d <= days:
+            out.append(f'<span class="xt" style="left:{px(d):.2f}%">{d} дн.</span>')
+    ends, data = [], []
+    for i, s in enumerate(series):
+        until = min(max(s.get("until") or 0, 0), days)
+        pts = [(t, v) for t, v in s["curve"] if t <= until]
+        d = f"M0,{py(0) * 10:.1f}"
+        last = 0.0
+        for t, v in pts:
+            d += f" H{px(t) * 10:.1f} V{py(v) * 10:.1f}"
+            last = v
+        d += f" H{px(until) * 10:.1f}"
+        svg.append(f'<path class="line" d="{d}" stroke="{SERIES[i]}" vector-effect="non-scaling-stroke"/>')
+        out.append(f'<i class="dot" style="left:{px(until):.2f}%;top:{py(last):.2f}%;'
+                   f'background:{SERIES[i]}"></i>')
+        ends.append((py(last), px(until), s["name"], last))
+        data.append({"name": s["name"], "pts": [[round(t, 3), round(v, 4)] for t, v in pts],
+                     "until": until, "color": SERIES[i]})
+    ys = sorted(e[0] for e in ends)
+    if all(b - a >= 9 for a, b in zip(ys, ys[1:])):        # подписи у концов — если не слипаются
+        for y, x, name, last in ends:
+            label = f"{last * 100:.0f} % {name[:18]}" if len(series) > 1 else f"{last * 100:.0f} %"
+            out.append(f'<span class="end" style="left:{x:.2f}%;top:{y:.2f}%">{escape(label)}</span>')
+    svg.append('<line class="cross" x1="0" x2="0" y1="0" y2="1000" visibility="hidden" '
+               'vector-effect="non-scaling-stroke"/></svg>')
+    out.insert(out.index('<div class="km-plot"><div class="km-area" tabindex="0" role="img" '
+                         'aria-label="Доля проданных по дням; стрелками — по дням">') + 1, "".join(svg))
+    out.append('</div><div class="viz-tip" hidden></div></div>')
+    payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    out.append(f'<script type="application/json">{payload}</script></figure>')
+    return "".join(out)
+
+
+def share_bars(rows: list[tuple[str, float | None, str]], color: str = "var(--s1)") -> str:
+    """Горизонтальные полоски долей 0…1: [(подпись, доля, подсказка)]. Подписи — HTML."""
+    if not rows:
+        return ""
+    out = ['<div class="viz hbars">']
+    for label, v, tip in rows:
+        w = 0 if v is None else max(0.0, min(v, 1.0)) * 100
+        val = "—" if v is None else f"{v * 100:.0f} %"
+        out.append(f'<div class="hrow" tabindex="0" data-tip="{escape(tip)}">'
+                   f'<span class="hl">{escape(label)}</span>'
+                   f'<span class="track"><i style="width:{w:.1f}%;background:{color}"></i>'
+                   f'<b>{val}</b></span></div>')
+    out.append("</div>")
+    return "".join(out)

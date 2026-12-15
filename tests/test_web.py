@@ -36,6 +36,7 @@ def make_ctx(tmp_path):
     app.poller.client = fake
     app.ai.vinted = fake
     app.prices.client = fake
+    app.research.client = fake
     app.settings.set("quiet_hours", "")
     yield app
     app.db.close()

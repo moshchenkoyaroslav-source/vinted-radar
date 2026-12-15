@@ -15,12 +15,13 @@ class Budget:
     searches: float = 0.0          # поиски наблюдений
     tracked: float = 0.0           # «⭐ Следить» — страницы вещей
     listings: float = 0.0          # ваши объявления на складе
+    research: float = 0.0          # 📊 перепроверки выборки (продано ли)
     watches: int = 0
     heavy: list = field(default_factory=list)   # [(id, name, в час)] — самые затратные
 
     @property
     def total(self) -> float:
-        return self.searches + self.tracked + self.listings
+        return self.searches + self.tracked + self.listings + self.research
 
 
 def plan(db, settings) -> Budget:
@@ -41,6 +42,9 @@ def plan(db, settings) -> Budget:
         n = db.q1("""SELECT COUNT(*) FROM deals WHERE listing_url IS NOT NULL
                      AND sold_price IS NULL AND sold_at IS NULL""")[0]
         b.listings = n / hours
+    if any(w.research for w in db.watches(active_only=True)) or \
+            db.q1("SELECT COUNT(*) FROM sample WHERE outcome IN ('active','reserved')")[0]:
+        b.research = float(settings["research_checks_per_hour"] or 0)
     return b
 
 
@@ -51,6 +55,8 @@ def budget_line(b: Budget, limit: float, actual: int | None = None) -> str:
         parts.append(f"слежу {b.tracked:.0f}")
     if b.listings >= 0.05:
         parts.append(f"склад {b.listings:.1f}")
+    if b.research >= 0.5:
+        parts.append(f"данные {b.research:.0f}")
     line = f"📡 Запросов к Vinted ≈ {b.total:.0f} в час ({', '.join(parts)})"
     if actual is not None:
         line += f" · за последний час: {actual}"

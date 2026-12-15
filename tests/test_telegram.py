@@ -73,7 +73,7 @@ def make_tg(tmp_path):
     app = App(env, Database(":memory:"))
     fake = FakeClient()
     fake.pages = {1: items_for_price()}
-    app.client = app.poller.client = app.ai.vinted = app.prices.client = fake
+    app.client = app.poller.client = app.ai.vinted = app.prices.client = app.research.client = fake
     svc = TelegramService(app, "42:TEST")
     session = FakeSession()
     svc.bot = Bot("42:TEST", session=session)

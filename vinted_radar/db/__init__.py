@@ -135,6 +135,22 @@ MIGRATIONS: list[str] = [
                                  favourites INTEGER, status TEXT);
     CREATE INDEX lpts_deal ON listing_points(deal_id, ts);
     """,
+    # 6 — данные о рынке: выборка вещей, которые перепроверяем (продано ли, за сколько, как быстро)
+    """
+    ALTER TABLE items ADD COLUMN catalog_id INTEGER;
+    ALTER TABLE items ADD COLUMN brand_id INTEGER;
+    CREATE TABLE sample (
+        item_id INTEGER PRIMARY KEY, source TEXT NOT NULL, watch_id INTEGER,
+        enrolled_at REAL NOT NULL, listed_at REAL, first_price REAL,
+        next_check REAL, checks INTEGER NOT NULL DEFAULT 0, last_check REAL,
+        last_active REAL, last_price REAL, last_favourites INTEGER,
+        outcome TEXT NOT NULL DEFAULT 'active', ended_at REAL
+    );
+    CREATE INDEX sample_due ON sample(outcome, next_check);
+    CREATE TABLE sample_checks (item_id INTEGER NOT NULL, ts REAL NOT NULL, status TEXT,
+                                price REAL, favourites INTEGER);
+    CREATE INDEX sc_item ON sample_checks(item_id, ts);
+    """,
 ]
 
 
@@ -481,7 +497,47 @@ class Database:
             os.remove(os.path.join(folder, old))
         return dst_path
 
-    def cleanup(self, keep_days: int = 60) -> None:
+    # ------------------------------------------------------------ выборка для анализа рынка
+    def enroll(self, iid: int, source: str, watch_id: int | None, next_check: float,
+               listed_at: float | None = None, price: float | None = None) -> bool:
+        """Включить вещь в выборку (перепроверять позже). False — уже была."""
+        cur = self.x("""INSERT OR IGNORE INTO sample(item_id, source, watch_id, enrolled_at,
+                        listed_at, first_price, next_check, last_active, last_price)
+                        VALUES(?,?,?,?,?,?,?,?,?)""",
+                     (iid, source, watch_id, now(), listed_at, price, next_check, now(), price))
+        return cur.rowcount > 0
+
+    def enrolled_since(self, since: float, watch_id: int | None = None) -> int:
+        if watch_id is None:
+            return self.q1("SELECT COUNT(*) FROM sample WHERE enrolled_at >= ?", (since,))[0]
+        return self.q1("SELECT COUNT(*) FROM sample WHERE enrolled_at >= ? AND watch_id=?",
+                       (since, watch_id))[0]
+
+    def due_samples(self, limit: int, t: float | None = None) -> list[sqlite3.Row]:
+        return self.q("""SELECT s.*, i.url FROM sample s JOIN items i ON i.id=s.item_id
+                         WHERE s.outcome IN ('active','reserved') AND s.next_check <= ?
+                         ORDER BY s.next_check LIMIT ?""", (t or now(), limit))
+
+    def record_check(self, iid: int, status: str, price: float | None, favourites: int | None,
+                     next_check: float | None, t: float | None = None) -> None:
+        """Итог перепроверки. status: active · reserved · sold · deleted · hidden.
+        next_check=None — больше не проверять (исход известен или вышел срок)."""
+        t = t or now()
+        self.x("INSERT INTO sample_checks(item_id, ts, status, price, favourites) VALUES(?,?,?,?,?)",
+               (iid, t, status, price, favourites))
+        alive = status in ("active", "reserved")
+        outcome = status if status in ("active", "reserved", "sold", "deleted") else "deleted"
+        if alive and next_check is None:
+            outcome = "expired"                      # всё ещё висит, но следить хватит
+        self.x("""UPDATE sample SET checks=checks+1, last_check=?, next_check=?,
+                  last_active=CASE WHEN ? THEN ? ELSE last_active END,
+                  last_price=COALESCE(?, last_price),
+                  last_favourites=COALESCE(?, last_favourites), outcome=?,
+                  ended_at=CASE WHEN ? THEN NULL ELSE ? END WHERE item_id=?""",
+               (t, next_check, int(status == "active"), t, price, favourites, outcome,
+                int(outcome in ("active", "reserved")), t, iid))
+
+    def cleanup(self, keep_days: int = 60, research_keep_days: int = 90) -> None:
         cutoff = now() - keep_days * 86400
         with self.tx():
             self.x("DELETE FROM watch_items WHERE created_at < ? AND state IN ('seeded','rejected')",
@@ -489,8 +545,11 @@ class Database:
             self.x("DELETE FROM outbox WHERE status IN ('sent','dropped','failed') AND created_at < ?",
                    (cutoff,))
             self.x("DELETE FROM events WHERE ts < ?", (cutoff,))
+            self.x("DELETE FROM watch_items WHERE created_at < ? AND state='seen'",
+                   (now() - max(keep_days, research_keep_days) * 86400,))
             self.x("""DELETE FROM items WHERE last_seen < ? AND id NOT IN (SELECT item_id FROM tracked)
-                      AND id NOT IN (SELECT item_id FROM watch_items)""", (cutoff,))
+                      AND id NOT IN (SELECT item_id FROM watch_items)
+                      AND id NOT IN (SELECT item_id FROM sample)""", (cutoff,))
             self.x("DELETE FROM price_points WHERE item_id NOT IN (SELECT id FROM items)")
             self.x("DELETE FROM like_points WHERE item_id NOT IN (SELECT id FROM items)")
             self.x("DELETE FROM photo_hashes WHERE created_at < ?", (cutoff,))

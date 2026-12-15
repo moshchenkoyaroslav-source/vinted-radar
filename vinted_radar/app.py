@@ -38,7 +38,11 @@ class App:
         self.poller.ai = self.ai
         from .engine.pricecheck import PriceChecker
         self.prices = PriceChecker(self.db, self.client, s)
+        from .engine.research import Researcher
+        self.research = Researcher(self.db, self.client, s, self.poller.clock)
+        self.poller.research = self.research
         self.notifier.weekly_hooks.append(self.weekly_backup)
+        self.notifier.weekly_hooks.append(self.weekly_research)
         self.started_at = now()
         self.restart_requested = False
         self._stop: asyncio.Event | None = None
@@ -122,7 +126,8 @@ class App:
             await asyncio.sleep(300)
             try:
                 if now() - last_cleanup > 86400:
-                    self.db.cleanup(int(self.settings["keep_days"]))
+                    self.db.cleanup(int(self.settings["keep_days"]),
+                                    int(self.settings["research_keep_days"]))
                     if self.db.path != ":memory:":
                         import os
                         self.db.backup(os.path.join(self.env.data_dir, "backups"))
@@ -130,11 +135,35 @@ class App:
                 await self.check_stall()
                 await self.check_tracked()
                 await self.check_listings()
+                await self.research_checks()
                 await self.remind_stock()
                 await self.check_health()
                 await self.check_auto_update()
             except Exception:  # noqa: BLE001
                 log.exception("ошибка обслуживания")
+
+    def analytics(self, days: int = 90):
+        """📊 Сегменты рынка, общий вывод и «как продаются находки радара»."""
+        from .engine import analytics as A
+        ids = [w.id for w in self.db.watches() if w.research]
+        segs = A.segments(self.db, self.settings, ids, days)
+        summary = A.summarize(self.db, self.settings, segs)
+        finds_obs = A.load_obs(self.db, days, "matched")
+        finds = None
+        if finds_obs:
+            finds = A.build_segment("Находки радара", None, finds_obs, [], self.settings)
+            finds.label = "Находки радара"
+        return segs, summary, finds
+
+    async def research_checks(self) -> dict:
+        """📊 Перепроверки выборки: за 5-минутный проход — двенадцатая часть часовой нормы."""
+        per_hour = float(self.settings["research_checks_per_hour"] or 0)
+        if per_hour <= 0 or now() < self.client.blocked_until:
+            return {}
+        self._research_carry = getattr(self, "_research_carry", 0.0) + per_hour / 12
+        n = int(self._research_carry)
+        self._research_carry -= n
+        return await self.research.run_checks(n)
 
     # ------------------------------------------------------------ обновления
     async def report_rollback(self) -> None:
@@ -215,6 +244,14 @@ class App:
         from .health import problems
         for key, text in problems(self.health()):
             await self.notifier.system_alert(text, key=f"health_{key}", every_s=6 * 3600)
+
+    async def weekly_research(self) -> None:
+        """📊 Раз в неделю — вывод «стоит ли» по собранным данным (если сбор идёт)."""
+        if not self.db.q1("SELECT COUNT(*) FROM sample")[0]:
+            return
+        from .engine.analytics import summary_text
+        segs, summary, _ = self.analytics()
+        await self.notifier.text(summary_text(summary, segs, limit=4) + "\n\nПодробно: /research и «Аналитика» в веб-интерфейсе.")
 
     async def weekly_backup(self) -> None:
         if self.settings["backup_to_telegram"]:

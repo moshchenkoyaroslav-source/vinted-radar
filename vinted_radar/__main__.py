@@ -187,6 +187,22 @@ def cmd_import(a) -> None:
     print(f"Импортировано наблюдений: {n}")
 
 
+def cmd_export_data(a) -> None:
+    from .dataset import export_zip
+    app = _app(no_telegram=True)
+    with open(a.file, "wb") as f:
+        f.write(export_zip(app.db, a.days))
+    print(f"Данные для анализа: {a.file} (CSV + DATA.md с описанием столбцов)")
+
+
+def cmd_analytics(a) -> None:
+    import re
+    from .engine.analytics import summary_text
+    app = _app(no_telegram=True)
+    segs, summary, _ = app.analytics(a.days)
+    print(re.sub(r"</?b>", "", summary_text(summary, segs, limit=12)))
+
+
 def cmd_backup(a) -> None:
     app = _app(no_telegram=True)
     path = app.db.backup(os.path.join(app.env.data_dir, "backups"), keep=a.keep)
@@ -267,6 +283,14 @@ def main(argv=None) -> None:
     s.add_argument("file")
     s.add_argument("--settings", action="store_true", help="загрузить и настройки")
     s.set_defaults(fn=cmd_import)
+
+    s = sub.add_parser("export-data", help="собранные данные для анализа: zip с CSV")
+    s.add_argument("file", nargs="?", default="vinted-radar-data.zip")
+    s.add_argument("--days", type=int, default=365)
+    s.set_defaults(fn=cmd_export_data)
+    s = sub.add_parser("analytics", help="📊 вывод: стоит ли перепродавать")
+    s.add_argument("--days", type=int, default=90)
+    s.set_defaults(fn=cmd_analytics)
 
     s = sub.add_parser("backup", help="резервная копия базы")
     s.add_argument("--keep", type=int, default=14)

@@ -11,7 +11,7 @@ from ..util import norm_text, now
 from ..vinted.errors import ApiChanged, Blocked, NetworkError, RateLimited, VintedError
 from ..vinted.models import Item
 from .dictionaries import DAMAGE_TERMS, FAKE_TERMS
-from .filters import Verdict, evaluate, find_terms, parse_countries
+from .filters import Verdict, brand_matches, evaluate, find_terms, parse_countries
 from .idclock import IdClock
 from .risk import scam_signals
 from .scoring import Score, Scorer, likes_per_hour
@@ -43,6 +43,7 @@ class RunResult:
     error: str | None = None
     source: str | None = None
     pending: int = 0               # ждут проверки продавца (кончился лимит запросов)
+    enrolled: int = 0              # взято в выборку для анализа рынка
 
 
 class Poller:
@@ -59,6 +60,7 @@ class Poller:
         self.last_probe_at = 0.0
         self.deep_times: list[float] = []    # когда читали страницы вещей (лимит в час)
         self.ai = None                         # AiAdvisor — автоматическая AI-оценка лучших находок
+        self.research = None                   # Researcher — выборка для анализа рынка
         from .photohash import PhotoChecker
         self.photos = PhotoChecker(db, client, settings)
 
@@ -202,9 +204,27 @@ class Poller:
                 if it.id in known:
                     olds[it.id] = self.db.upsert_item(it)
             known_items = [it for it in items if it.id in known]
-            await self._hot_and_tracked(w, known_items)
-            if seeded:
-                await self._price_drops(w, known_items, olds, block, hidden, budget, res)
+            if not w.research:
+                await self._hot_and_tracked(w, known_items)
+                if seeded:
+                    await self._price_drops(w, known_items, olds, block, hidden, budget, res)
+
+        if w.research:
+            # 📊 сбор данных: всё сохраняем, ничего не фильтруем и не присылаем
+            if not dry_run:
+                ages = {}
+                if w.brand_names:      # поиск по слову находит и чужие бренды («как Carhartt»)
+                    new_items = [it for it in new_items if brand_matches(it.brand, w.brand_names)]
+                with self.db.tx():
+                    for it in new_items:
+                        ages[it.id] = self.clock.age_seconds(it.id)
+                        self.db.upsert_item(it, ages[it.id])
+                        self.db.add_watch_item(w.id, it.id, "seen")
+                if self.research is not None:
+                    res.enrolled = self.research.enroll_new(w, new_items, ages)
+                res.seeded = not seeded
+                self._done(w, res, ok=True)
+            return res
 
         if not seeded:
             res.seeded = True
@@ -267,6 +287,9 @@ class Poller:
             for m in res.matched:
                 await self._deep_check(m)
                 await self._photo_check(m)
+            if self.research is not None and res.matched:
+                res.enrolled = self.research.enroll_matched(
+                    w, [m.item for m in res.matched], {m.item.id: m.age_s for m in res.matched})
             self._done(w, res, ok=True)
             if self.notifier and w.deliver != "off":
                 for m in reversed(res.matched):  # старые сначала, свежие последними

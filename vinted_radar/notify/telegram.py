@@ -36,6 +36,7 @@ COMMANDS = [
     ("status", "Состояние бота"),
     ("deals", "Лучшие находки за сутки"), ("stats", "Статистика"),
     ("market", "Рынок: цены и тренды брендов"), ("report", "Отчёт за неделю"),
+    ("research", "Данные: стоит ли перепродавать"),
     ("price", "Сколько стоит на Vinted"), ("hot", "Что сейчас в спросе"),
     ("sell", "Текст объявления для перепродажи"), ("stock", "Склад: купленное и выложенное"),
     ("tune", "Подсказки по наблюдениям"),
@@ -64,6 +65,10 @@ HELP = """<b>vinted-radar</b> — слежу за Vinted и присылаю н�
 Кнопка «💸 Купил» под находкой или /bought 25 Carhartt Jacke L — записать покупку
 /listed N 45 ссылка — выложил: слежу за лайками раз в сутки и сам замечу продажу
 /sold N 48 — продал · /stock — склад, деньги в вещах, прибыль · /stock N — что делать с вещью
+
+<b>📊 Данные о рынке</b>
+/research — стоит ли перепродавать: что брать, за сколько продаётся, сколько € в час
+/research add Carhartt — собирать данные по бренду · /research status — сколько собрано
 
 <b>Находки</b>
 /deals — лучшие за сутки · /stats — статистика
@@ -822,6 +827,8 @@ class TelegramService:
         register_extras(self)
         from .tg_stock import register_stock
         register_stock(self)
+        from .tg_research import register_research
+        register_research(self)
 
     # ================================================================ помощники
     def _budget_text(self) -> str:

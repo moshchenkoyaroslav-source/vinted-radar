@@ -106,7 +106,24 @@ SETTING_LABELS = {
     "auto_update": ("Обновления с GitHub", "раз в день проверять новую версию; «самому» — "
                     "обновится и перезапустится, при сбое вернёт прежнюю"),
     "auto_update_hour": ("Проверять обновления в", "для «обновляться самому» лучше ночью, например 04:00"),
+    "research_sample_per_day": ("📊 Вещей в выборку в день", "всего на все 📊-наблюдения; каждую "
+                                "перепроверю до 7 раз за 30 дней"),
+    "research_checks_per_hour": ("📊 Перепроверок в час", "1 запрос к Vinted на проверку; "
+                                 "нужно ≈ выборка в день × 7 / 24"),
+    "research_track_finds": ("📊 Следить и за находками", "продаются ли 💰/🔥 находки на самом деле — "
+                             "до 40 в день"),
+    "research_interval_min": ("📊 Интервал 📊-наблюдений, мин", "для новых; 20 мин хватает"),
+    "research_keep_days": ("📊 Хранить данные, дней", "выборка не удаляется никогда; это про "
+                           "списки объявлений для цен"),
+    "flip_minutes": ("Минут на одну перепродажу", "поиск, переписка, забрать/отправить, фото, "
+                     "объявление, упаковка"),
+    "hourly_target": ("Цель, € в час", "меньше — «не стоит вашего времени»"),
+    "hours_per_week": ("Часов в неделю на перепродажу", "для расчёта «сколько в неделю»"),
+    "haggle_pct": ("Торг при продаже, %", "насколько ниже последней цены отдаёте"),
+    "packaging_cost": ("Упаковка, € на вещь", ""),
 }
+ANALYTICS_SETTINGS = ["hourly_target", "flip_minutes", "hours_per_week", "haggle_pct", "deal_pct",
+                      "default_shipping", "packaging_cost"]
 
 
 def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль маршрутов
@@ -658,6 +675,89 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
             return {"brands": brands_overview(db, 7, 40)}
         return market_stats(db, settings, brand.strip(), size.strip() or None,
                             max(1, min(days, 365))).to_dict()
+
+    # ---------------------------------------------------------------- 📊 аналитика
+    @app.get("/analytics", response_class=HTMLResponse)
+    async def analytics_page(request: Request, days: int = 90, seg: str = "", saved: int = 0,
+                             started: str = ""):
+        from ..engine.analytics import MIN_SAMPLE, MIN_SOLD, VERDICT_LABEL
+        from ..engine.budget import plan
+        from .charts import share_bars, sold_curve
+        days = days if days in (30, 90, 180, 365) else 90
+        segs, summary, finds = ctx.analytics(days)
+        sel = next((g for g in segs if g.key == seg), None)
+        shown = [sel] if sel else [g for g in segs if g.n >= 10][:3]
+        if finds and finds.n >= 10 and len(shown) < 3:
+            shown = shown + [finds]
+        curve = sold_curve([{"name": g.title, "curve": g.sold_curve(), "until": g.follow}
+                            for g in shown], 30)
+        buckets = ""
+        if sel and sel.buckets:
+            buckets = share_bars([(lbl, p7, f"{lbl}: {n} вещей · за 7 дней продано {p7 * 100:.0f} % · "
+                                   f"за 30 дней {p30 * 100:.0f} %") for lbl, n, p7, p30 in sel.buckets])
+        st = ctx.research.status()
+        need_h = st["enrolled_24h"] * 4.5 / 24
+        b = plan(db, settings)
+        return page(request, "analytics.html", days=days, segs=segs, summary=summary, finds=finds,
+                    sel=sel, seg=seg, shown=shown, curve=curve, buckets=buckets, st=st,
+                    need_h=need_h, budget=b, V=VERDICT_LABEL, MIN_SOLD=MIN_SOLD,
+                    MIN_SAMPLE=MIN_SAMPLE, saved=saved, started=started,
+                    keys=ANALYTICS_SETTINGS, labels=SETTING_LABELS, values=settings.all(),
+                    brands=choices.popular_brands())
+
+    @app.post("/analytics/settings")
+    async def analytics_settings(request: Request):
+        f = await request.form()
+        for k in ANALYTICS_SETTINGS:
+            if k in f:
+                try:
+                    settings.set(k, f.get(k))
+                except ValueError:
+                    pass
+        return RedirectResponse("/analytics?saved=1#yours", status_code=303)
+
+    @app.post("/analytics/research")
+    async def analytics_research(brand: str = Form("")):
+        from ..engine.research import add_research
+        if not brand.strip():
+            return RedirectResponse("/analytics#collect", status_code=303)
+        w, _ = await add_research(db, settings, ctx.client, brand)
+        ctx.poller.wake.set()
+        return RedirectResponse(f"/analytics?started={w.id}#collect", status_code=303)
+
+    @app.post("/analytics/research/{wid}/stop")
+    async def analytics_research_stop(wid: int):
+        w = db.watch(wid)
+        if w and w.research:
+            db.set_watch_active(wid, False)
+        return RedirectResponse("/analytics#collect", status_code=303)
+
+    @app.get("/api/analytics")
+    async def api_analytics(days: int = 90):
+        from dataclasses import asdict
+        segs, summary, finds = ctx.analytics(max(7, min(days, 365)))
+
+        def seg_dict(g):
+            d = asdict(g)
+            d.pop("curve", None)
+            d["title"], d["sold_curve"] = g.title, g.sold_curve()
+            return d
+        return {"summary": {"verdict": summary.verdict, "headline": summary.headline,
+                            "lines": summary.lines, "weekly_profit": summary.weekly_profit,
+                            "hourly": summary.hourly, "capital": summary.capital,
+                            "days_collected": summary.days_collected, "sold": summary.sold_total,
+                            "sample": summary.sample_total, "own": summary.own},
+                "segments": [seg_dict(g) for g in segs],
+                "finds": seg_dict(finds) if finds else None,
+                "collection": {k: v for k, v in ctx.research.status().items() if k != "watches"}}
+
+    @app.get("/export/dataset.zip")
+    async def export_dataset(days: int = 365):
+        from ..dataset import export_zip
+        data = export_zip(db, max(1, min(days, 3650)))
+        name = f"vinted-radar-data-{datetime.now():%Y%m%d}.zip"
+        return Response(data, media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     # ---------------------------------------------------------------- проверка цены
     @app.get("/price", response_class=HTMLResponse)

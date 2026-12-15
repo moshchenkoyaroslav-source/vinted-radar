@@ -55,6 +55,12 @@
   document.addEventListener('click', e => {
     const b = e.target.closest('.chips [data-v]');
     if (!b) return;
+    const fill = b.closest('.chips[data-fill]');
+    if (fill) {                                   // кнопка просто вписывает значение в поле
+      const inp = document.getElementById(fill.dataset.fill);
+      if (inp) { inp.value = b.dataset.v; inp.focus(); }
+      return;
+    }
     const box = b.closest('.chips');
     const input = field(box);
     if (!input) return;
@@ -63,6 +69,69 @@
     const added = toggle(input, b.dataset.v, box);
     if (box.hasAttribute('data-brand')) brandPicked(b.dataset.v, added);
   });
+
+  // 📊 Кривая продаж: вертикальная линия по дню и значения всех линий (текст — только textContent).
+  function kmChart(fig) {
+    let data;
+    try { data = JSON.parse($('script[type="application/json"]', fig).textContent); } catch (_) { return; }
+    const area = $('.km-area', fig), cross = $('.cross', fig), tip = $('.viz-tip', fig);
+    const days = +fig.dataset.days;
+    const at = (s, d) => { let v = 0; for (const [t, y] of s.pts) { if (t <= d) v = y; else break; } return v; };
+    function hide() { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); }
+    function show(day) {
+      const x = day / days * 1000;
+      cross.setAttribute('x1', x); cross.setAttribute('x2', x); cross.setAttribute('visibility', 'visible');
+      tip.replaceChildren();
+      const head = document.createElement('div'); head.className = 't';
+      head.textContent = `Через ${day} дн. продано`; tip.appendChild(head);
+      data.forEach(s => {
+        const r = document.createElement('div'); r.className = 'r';
+        const k = document.createElement('i'); k.style.background = s.color;
+        const v = document.createElement('b');
+        v.textContent = day > s.until ? '—' : Math.round(at(s, day) * 100) + ' %';
+        const n = document.createElement('span'); n.textContent = s.name;
+        r.append(k, v, n); tip.appendChild(r);
+      });
+      tip.hidden = false;
+      const w = area.clientWidth, left = area.offsetLeft + day / days * w;
+      tip.style.top = '6px';
+      tip.style.left = (day > days / 2 ? left - tip.offsetWidth - 12 : left + 12) + 'px';
+    }
+    let kd = 7;
+    area.addEventListener('pointermove', e => {
+      const box = area.getBoundingClientRect();
+      show(Math.max(0, Math.min(days, Math.round((e.clientX - box.left) / box.width * days))));
+    });
+    area.addEventListener('pointerleave', hide);
+    area.addEventListener('focus', () => show(kd));
+    area.addEventListener('blur', hide);
+    area.addEventListener('keydown', e => {
+      if (e.key === 'ArrowRight') kd = Math.min(days, kd + 1);
+      else if (e.key === 'ArrowLeft') kd = Math.max(0, kd - 1);
+      else return;
+      e.preventDefault(); show(kd);
+    });
+  }
+
+  // Подсказки [data-tip]: при наведении и при фокусе с клавиатуры.
+  function tips() {
+    let el = null;
+    const box = () => {
+      if (!el) { el = document.createElement('div'); el.className = 'tip-float'; el.hidden = true; document.body.appendChild(el); }
+      return el;
+    };
+    const open = (t, x, y) => {
+      const b = box(); b.textContent = t.dataset.tip; b.hidden = false;
+      b.style.left = Math.max(8, Math.min(x + 12, innerWidth - b.offsetWidth - 8)) + 'px';
+      b.style.top = (y + 14) + 'px';
+    };
+    document.querySelectorAll('[data-tip]').forEach(t => {
+      t.addEventListener('pointermove', e => open(t, e.clientX, e.clientY));
+      t.addEventListener('pointerleave', () => { box().hidden = true; });
+      t.addEventListener('focus', () => { const r = t.getBoundingClientRect(); open(t, r.left + r.width / 2, r.bottom - 10); });
+      t.addEventListener('blur', () => { box().hidden = true; });
+    });
+  }
 
   // Бренд из кнопок: заодно найти его id на Vinted (1 запрос, кэш на сутки).
   async function brandPicked(name, added) {
@@ -216,6 +285,8 @@
       const input = field(det);
       if (input && listOf(input).length) loadFacet(det);      // подписи к уже выбранным id
     });
+    document.querySelectorAll('.viz.km').forEach(kmChart);
+    tips();
     document.querySelectorAll('[data-confirm]').forEach(f => f.addEventListener('submit', e => {
       if (!confirm(f.dataset.confirm)) e.preventDefault();
     }));
