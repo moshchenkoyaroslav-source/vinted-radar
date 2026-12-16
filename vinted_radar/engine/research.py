@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import random
@@ -22,6 +23,9 @@ log = logging.getLogger("research")
 
 CHECK_AFTER_H = [6, 24, 48, 96, 168, 336, 720]      # часы после выкладки
 MATCHED_PER_DAY = 40                                 # находки обычных наблюдений в выборку
+FRESH_H = 48            # старше — «поднятое» старое объявление: в выдаче «новые» оно есть, в выборку нет
+SEED_FRESH_H = 1        # первый проход: в базу только выложенные за последний час (не искажать темп)
+SEG_VERSION = 1         # +1, когда меняются словари моделей/типов: items.seg пересчитается
 
 # Модели по брендам: (название, варианты в заголовке). Варианты — слова после norm_text.
 MODELS: dict[str, list[tuple[str, list[str]]]] = {
@@ -94,6 +98,7 @@ BRAND_ALIASES = {"carhartt wip": "carhartt", "polo ralph lauren": "ralph lauren"
                  "arcteryx": "arc teryx", "dr. martens": "dr martens", "tnf": "the north face"}
 
 
+@functools.lru_cache(maxsize=4096)
 def brand_key(brand: str | None) -> str:
     b = norm_text(brand)
     return BRAND_ALIASES.get(b, b)
@@ -112,11 +117,92 @@ def model_of(brand: str | None, title: str | None) -> str | None:
     return None
 
 
+# Тип вещи по заголовку — на разных языках: каталог vinted.de показывает и вещи из Франции,
+# Италии, Нидерландов (живой срез 16.12.2026: «veste», «doudoune», «giacca», «stivaletto»).
+# (подпись, слова целиком, окончания немецких составных слов, фразы). Порядок важен:
+# «пуховик» раньше «куртки», «футболка» раньше «рубашки», «худи» раньше «свитера».
+KINDS: list[tuple[str, set[str], tuple[str, ...], list[str]]] = [
+    ("пуховики", {"doudoune", "piumino", "piumini", "puffer", "daunen", "steppjacke", "matelassee",
+                  "nuptse", "donsjas"}, ("daunenjacke", "steppjacke", "daunenmantel"),
+     ["down jacket", "puffer jacket"]),
+    ("флис", {"fleece", "polaire", "pile", "synchilla", "teddyfleece"}, ("fleecejacke",), []),
+    ("жилеты", {"vest", "weste", "gilet", "smanicato", "bodywarmer"}, ("weste",), []),
+    ("худи и свитшоты", {"hoodie", "hoody", "hooded", "capuche", "felpa", "sweat", "sweatshirt",
+                         "crewneck", "kapuzenpullover", "sweatjacke"}, ("hoodie", "sweatshirt"),
+     ["zip hoodie"]),
+    ("свитеры", {"pullover", "pull", "maglione", "maglioncino", "jumper", "cardigan", "knit",
+                 "maille", "torsade", "strick", "trui", "strickjacke"}, ("pullover", "strickjacke"),
+     ["cable knit", "quarter zip", "half zip"]),
+    ("куртки и пальто", {"jacke", "jacket", "veste", "giacca", "giubbotto", "giubbino", "parka",
+                         "manteau", "mantel", "coat", "blouson", "anorak", "windbreaker", "softshell",
+                         "hardshell", "jas", "cappotto", "chaqueta", "bomber", "overshirt",
+                         "trucker", "harrington"}, ("jacke", "mantel", "parka"), []),
+    ("футболки", {"tshirt", "tee", "maglietta", "tshirts"}, ("tshirt",), ["t shirt"]),
+    ("рубашки и поло", {"polo", "hemd", "chemise", "camicia", "shirt", "oxford", "overhemd"},
+     ("hemd", "poloshirt"), []),
+    ("джинсы", {"jeans", "jean", "denim", "501", "505", "511", "550", "560"}, ("jeans",), []),
+    ("брюки", {"hose", "pants", "pant", "pantalon", "pantaloni", "trousers", "cargo", "chino",
+               "chinos", "jogging", "jogger", "joggers", "sweatpants", "broek"}, ("hose",), []),
+    ("шорты", {"shorts", "short", "bermuda"}, ("shorts",), []),
+    ("ботинки", {"boots", "boot", "stiefel", "stiefeletten", "stivaletto", "stivaletti", "stivali",
+                 "chelsea", "bottes", "bottines", "laarzen", "1460", "2976"}, ("stiefel", "boots"),
+     []),
+    ("обувь", {"sneaker", "sneakers", "baskets", "basket", "scarpe", "schuhe", "chaussures",
+               "loafer", "loafers", "sandalen", "sandales", "derby", "schoenen", "trainers"},
+     ("schuhe", "sneaker"), []),
+    ("шапки и кепки", {"beanie", "mutze", "bonnet", "cappello", "toque", "cap", "casquette", "hat",
+                       "berretto", "muts"}, ("mutze",), []),
+    ("сумки", {"bag", "tasche", "sac", "banane", "borsa", "rucksack", "backpack", "tas"},
+     ("tasche", "rucksack"), []),
+    ("шарфы", {"schal", "echarpe", "sciarpa", "scarf", "sjaal"}, ("schal",), []),
+]
+
+
+def kind_of(title: str | None) -> str | None:
+    """Тип вещи по заголовку: «Doudoune TNF 700» → «пуховики». None — не узнали."""
+    t = norm_text(title)
+    if not t:
+        return None
+    words = t.split()
+    joined = f" {t} "
+    for label, exact, suffixes, phrases in KINDS:
+        if any(f" {p} " in joined for p in phrases):
+            return label
+        for w in words:
+            if w in exact or (len(w) > 5 and w.endswith(suffixes)):
+                return label
+    return None
+
+
+def segment_of(brand: str | None, title: str | None) -> str | None:
+    """Модель, а если она не узнана — тип вещи: «Detroit» или «· куртки и пальто»."""
+    m = model_of(brand, title)
+    if m:
+        return m
+    t = f" {norm_text(title)} "
+    for phrase in ("polo ralph lauren", "polo by ralph lauren", norm_text(brand), brand_key(brand)):
+        if phrase:
+            t = t.replace(f" {phrase} ", " ")     # «Polo Ralph Lauren Jacke»: «polo» — это бренд
+    k = kind_of(t)
+    return f"· {k}" if k else None
+
+
+def parse_brands(text: str) -> list[str]:
+    """«Stone Island, Dr. Martens; Levi's» → список без повторов (Carhartt и Carhartt WIP — один)."""
+    out, seen = [], set()
+    for part in (text or "").replace(";", ",").replace("\n", ",").split(","):
+        b = " ".join(part.split())
+        if b and brand_key(b) not in seen:
+            seen.add(brand_key(b))
+            out.append(b)
+    return out
+
+
 # id брендов, проверенные на vinted.de. Чужие id не угадываем: без id ищем по названию.
 KNOWN_BRAND_IDS = {"carhartt": [362, 872289]}
 
 
-def research_watch(brand: str, interval_min: float = 20, brand_id: int | None = None) -> Watch:
+def research_watch(brand: str, interval_min: float = 60, brand_id: int | None = None) -> Watch:
     """Исследовательское наблюдение: все новые вещи бренда, без фильтров и уведомлений."""
     ids = [brand_id] if brand_id else list(KNOWN_BRAND_IDS.get(brand_key(brand), []))
     return Watch(name=f"📊 {brand}", query=brand.lower(), brand_names=[brand],
@@ -142,7 +228,7 @@ def start_research(db, settings, brand: str) -> tuple[Watch, bool]:
             db.set_watch_active(w.id, True)
             w.active = True
         return w, False
-    w = research_watch(brand, float(settings["research_interval_min"] or 20))
+    w = research_watch(brand, float(settings["research_interval_min"] or 60))
     return db.save_watch(w), True
 
 
@@ -160,6 +246,15 @@ async def add_research(db, settings, client, brand: str) -> tuple[Watch, bool]:
             w.brand_ids = ids
             w = db.save_watch(w)
     return w, created
+
+
+async def add_many(db, settings, client, brands: list[str]) -> list[tuple[Watch, bool]]:
+    """Несколько брендов сразу (например, набор из настройки research_starter)."""
+    return [await add_research(db, settings, client, b) for b in brands]
+
+
+def starter_brands(settings) -> list[str]:
+    return parse_brands(settings["research_starter"] or "")
 
 
 def stop_research(db, brand: str | None = None) -> list[Watch]:
@@ -228,10 +323,56 @@ class Researcher:
         return out
 
     def _enroll(self, it, source: str, wid: int | None, age_s: float | None) -> bool:
+        if age_s is not None and age_s > FRESH_H * 3600:
+            return False          # старое объявление, поднятое наверх: время до продажи исказит
         t = now()
-        listed = t - age_s if age_s is not None and age_s < 30 * 86400 else t
+        listed = t - age_s if age_s is not None else t
         nxt = next_check(listed, 0, t) or t + 6 * 3600
         return self.db.enroll(it.id, source, wid, nxt, listed_at=listed, price=it.price)
+
+    # ------------------------------------------------------------ что хранить и охват
+    def pick_stored(self, w: Watch, fresh: list, last_run_at: float | None) -> list:
+        """Массовый бренд выкладывает сотни вещей в час. Для цен и долей хватает случайной
+        части: в базу — не больше research_max_per_hour в час, остальные только считаем."""
+        cap = float(self.s["research_max_per_hour"] or 0)
+        if cap <= 0 or not fresh:
+            return list(fresh)
+        since = (now() - last_run_at) / 3600 if last_run_at else 1.0
+        hours = min(max(since, w.interval_min / 60), 3.0)    # внеочередной опрос — норма как обычно
+        allow = max(1, round(cap * hours))
+        if len(fresh) <= allow:
+            return list(fresh)
+        keep = set(self.rng.sample(range(len(fresh)), allow))
+        return [it for k, it in enumerate(fresh) if k in keep]
+
+    def after_poll(self, w: Watch, fresh: list, overflow: bool, last_run_at: float | None,
+                   id_rate: float | None, stored: int | None = None) -> None:
+        """Сколько новых объявлений бренда было на самом деле (research_polls).
+
+        overflow — на странице ни одной знакомой вещи: часть новых не увидели. Тогда сколько
+        их было, оцениваем по разбросу id (id на Vinted растут ровно, ≈ 80–170 в секунду).
+        stored — сколько из увиденных положили в базу (pick_stored)."""
+        t = now()
+        if not last_run_at or not w.id:
+            return
+        elapsed = min(max(t - last_run_at, 60.0), 3 * 3600.0)
+        seen = len(fresh) if stored is None else stored
+        est = len(fresh)
+        if overflow and len(fresh) >= 5 and id_rate:
+            # по 3/4 самых новых id: поднятые старые вещи в хвосте выдачи не растягивают разброс
+            ids = sorted((it.id for it in fresh), reverse=True)
+            k = max(1, int(len(ids) * 0.75))
+            span = (ids[0] - ids[k]) / id_rate
+            if span > 0:
+                est = max(len(fresh), round(k / span * elapsed))
+        self.db.x("INSERT INTO research_polls(watch_id, ts, seen, est) VALUES(?,?,?,?)",
+                  (w.id, t, seen, est))
+
+    def coverage(self, days: int = 30) -> dict[int, float]:
+        """Доля новых объявлений, которые 📊-наблюдение увидело (по watch_id)."""
+        rows = self.db.q("SELECT watch_id, SUM(seen), SUM(est) FROM research_polls WHERE ts >= ? "
+                         "GROUP BY watch_id", (now() - days * 86400,))
+        return {r[0]: (r[1] / r[2] if r[2] else 1.0) for r in rows}
 
     # ------------------------------------------------------------ перепроверки
     async def run_checks(self, limit: int) -> dict:
@@ -294,7 +435,9 @@ class Researcher:
         checks_h = db.q1("SELECT COUNT(*) FROM sample_checks WHERE ts >= ?", (now() - 3600,))[0]
         due = db.q1("SELECT COUNT(*) FROM sample WHERE outcome IN ('active','reserved') "
                     "AND next_check <= ?", (now(),))[0]
+        cov = self.coverage(7)
         return {"total": sum(by.values()), "by": by, "days": (now() - first) / 86400 if first else 0,
                 "checks_last_hour": checks_h, "due": due,
                 "enrolled_24h": db.enrolled_since(now() - 86400),
-                "watches": self.research_watches()}
+                "watches": self.research_watches(), "coverage": cov,
+                "starter": starter_brands(self.s)}

@@ -12,6 +12,7 @@ from ..vinted.errors import ApiChanged, Blocked, NetworkError, RateLimited, Vint
 from ..vinted.models import Item
 from .dictionaries import DAMAGE_TERMS, FAKE_TERMS
 from .filters import Verdict, brand_matches, evaluate, find_terms, parse_countries
+from .research import FRESH_H, SEED_FRESH_H, segment_of
 from .idclock import IdClock
 from .risk import scam_signals
 from .scoring import Score, Scorer, likes_per_hour
@@ -145,7 +146,7 @@ class Poller:
             res.source = self.client.last_source
             pages = 1
             max_pages = int(self.s["max_pages"])
-            while seeded and items and pages < max_pages:
+            while seeded and items and pages < max_pages and not w.research:
                 known = self.db.known_item_ids(w.id, [i.id for i in items])
                 if known:
                     break
@@ -212,16 +213,32 @@ class Poller:
         if w.research:
             # 📊 сбор данных: всё сохраняем, ничего не фильтруем и не присылаем
             if not dry_run:
-                ages = {}
                 if w.brand_names:      # поиск по слову находит и чужие бренды («как Carhartt»)
                     new_items = [it for it in new_items if brand_matches(it.brand, w.brand_names)]
+                ages = {it.id: self.clock.age_seconds(it.id) for it in new_items}
+                # «поднятые» старые объявления стоят в выдаче среди новых — их не считаем;
+                # в первый проход берём только последний час, иначе темп в первые дни завышен
+                fresh_s = (FRESH_H if seeded else SEED_FRESH_H) * 3600
+                fresh = [it for it in new_items if ages[it.id] is None or ages[it.id] <= fresh_s]
+                last_run = row["last_run_at"] if row else None
+                keep = (self.research.pick_stored(w, fresh, last_run)
+                        if self.research is not None and seeded else fresh)
+                keep_ids = {it.id for it in keep}
                 with self.db.tx():
                     for it in new_items:
-                        ages[it.id] = self.clock.age_seconds(it.id)
-                        self.db.upsert_item(it, ages[it.id])
-                        self.db.add_watch_item(w.id, it.id, "seen")
+                        if it.id in keep_ids:
+                            self.db.upsert_item(it, ages[it.id])
+                            self.db.set_seg(it.id, segment_of(it.brand, it.title))
+                            self.db.add_watch_item(w.id, it.id, "seen")
+                        else:          # видел, но не храню: чтобы в следующий раз не считать новым
+                            self.db.add_watch_item(w.id, it.id, "skip")
                 if self.research is not None:
-                    res.enrolled = self.research.enroll_new(w, new_items, ages)
+                    res.enrolled = self.research.enroll_new(w, keep, ages)
+                    if seeded:
+                        rate = getattr(self.clock, "recent_rate", None)
+                        self.research.after_poll(w, fresh, overflow=bool(items) and not known,
+                                                 last_run_at=last_run,
+                                                 id_rate=rate() if rate else None, stored=len(keep))
                 res.seeded = not seeded
                 self._done(w, res, ok=True)
             return res

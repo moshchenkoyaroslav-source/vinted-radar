@@ -151,6 +151,13 @@ MIGRATIONS: list[str] = [
                                 price REAL, favourites INTEGER);
     CREATE INDEX sc_item ON sample_checks(item_id, ts);
     """,
+    # 7 — охват 📊-наблюдений: сколько новых увидели и сколько их было (оценка по id)
+    """
+    CREATE TABLE research_polls (watch_id INTEGER NOT NULL, ts REAL NOT NULL,
+                                 seen INTEGER NOT NULL, est INTEGER NOT NULL);
+    CREATE INDEX rp_watch ON research_polls(watch_id, ts);
+    ALTER TABLE items ADD COLUMN seg TEXT;   -- модель или тип вещи (research.segment_of), '' — не узнали
+    """,
 ]
 
 
@@ -367,6 +374,9 @@ class Database:
         return {r[0]: r[1] for r in self.q(
             "SELECT item_id, created_at FROM watch_items WHERE watch_id=? AND state='pending'", (wid,))}
 
+    def set_seg(self, iid: int, seg: str | None) -> None:
+        self.x("UPDATE items SET seg=? WHERE id=?", (seg or "", iid))
+
     def item(self, iid: int) -> sqlite3.Row | None:
         return self.q1("SELECT * FROM items WHERE id=?", (iid,))
 
@@ -545,6 +555,11 @@ class Database:
             self.x("DELETE FROM outbox WHERE status IN ('sent','dropped','failed') AND created_at < ?",
                    (cutoff,))
             self.x("DELETE FROM events WHERE ts < ?", (cutoff,))
+            # «видел, не храню» нужно, только пока вещь на первой странице выдачи
+            self.x("DELETE FROM watch_items WHERE state='skip' AND created_at < ?",
+                   (now() - 3 * 86400,))
+            self.x("DELETE FROM research_polls WHERE ts < ?",
+                   (now() - max(keep_days, research_keep_days) * 86400,))
             self.x("DELETE FROM watch_items WHERE created_at < ? AND state='seen'",
                    (now() - max(keep_days, research_keep_days) * 86400,))
             self.x("""DELETE FROM items WHERE last_seen < ? AND id NOT IN (SELECT item_id FROM tracked)

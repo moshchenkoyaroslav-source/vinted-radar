@@ -36,6 +36,18 @@ class IdClock:
                 return (i2 - i1) / (t2 - t1)
         return DEFAULT_RATE
 
+    def recent_rate(self, window: float = 3600.0) -> float:
+        """Темп id за последний час: днём объявления выкладывают в разы чаще, чем ночью,
+        и средний за двое суток темп завысил бы ночные оценки и занизил дневные."""
+        if len(self.samples) >= 2:
+            t2, i2 = self.samples[-1]
+            for t1, i1 in self.samples:
+                if t1 >= t2 - window:
+                    if t2 - t1 >= 600 and i2 > i1:
+                        return (i2 - i1) / (t2 - t1)
+                    break
+        return self.rate
+
     def age_seconds(self, item_id: int, ts: float | None = None) -> float | None:
         if not self.samples:
             return None

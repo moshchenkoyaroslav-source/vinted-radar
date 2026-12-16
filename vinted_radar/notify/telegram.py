@@ -68,7 +68,7 @@ HELP = """<b>vinted-radar</b> — слежу за Vinted и присылаю н�
 
 <b>📊 Данные о рынке</b>
 /research — стоит ли перепродавать: что брать, за сколько продаётся, сколько € в час
-/research add Carhartt — собирать данные по бренду · /research status — сколько собрано
+/research start — собирать данные по набору брендов · /research add Carhartt — свой бренд · /research status — сколько собрано
 
 <b>Находки</b>
 /deals — лучшие за сутки · /stats — статистика

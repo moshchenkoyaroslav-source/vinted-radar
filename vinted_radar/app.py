@@ -143,9 +143,23 @@ class App:
                 log.exception("ошибка обслуживания")
 
     def analytics(self, days: int = 90):
-        """📊 Сегменты рынка, общий вывод и «как продаются находки радара»."""
-        from .engine import analytics as A
+        """📊 Сегменты рынка, общий вывод и «как продаются находки радара».
+
+        На Pi расчёт по месяцу данных — несколько секунд, а данные меняются медленно: держим
+        результат 5 минут, пока не изменились выборка, набор 📊-наблюдений или настройки."""
+        import json
         ids = [w.id for w in self.db.watches() if w.research]
+        key = (days, tuple(ids), json.dumps(self.settings.all(), sort_keys=True, default=str),
+               tuple(self.db.q1("SELECT COUNT(*), (SELECT MAX(rowid) FROM sample_checks) FROM sample")))
+        hit = getattr(self, "_analytics_cache", None)
+        if hit and hit[0] == key and now() - hit[1] < 300:
+            return hit[2]
+        out = self._analytics(days, ids)
+        self._analytics_cache = (key, now(), out)
+        return out
+
+    def _analytics(self, days: int, ids: list[int]):
+        from .engine import analytics as A
         segs = A.segments(self.db, self.settings, ids, days)
         summary = A.summarize(self.db, self.settings, segs)
         finds_obs = A.load_obs(self.db, days, "matched")

@@ -15,7 +15,7 @@ from .util import now
 
 # таблица → (столбцы, SQL). Время — *_at / ts / first_seen / last_seen.
 TABLES: dict[str, tuple[list[str], str]] = {
-    "items": (["id", "title", "brand", "brand_id", "catalog_id", "size", "condition_id", "condition",
+    "items": (["id", "title", "brand", "seg", "brand_id", "catalog_id", "size", "condition_id", "condition",
                "price", "total_price", "currency", "favourites", "views", "status", "first_seen",
                "last_seen", "seller_id", "url"],
               "SELECT {cols} FROM items WHERE id IN (SELECT item_id FROM sample) "
@@ -33,6 +33,8 @@ TABLES: dict[str, tuple[list[str], str]] = {
                     "OR ts >= :since"),
     "watch_items": (["watch_id", "item_id", "state", "created_at"],
                     "SELECT {cols} FROM watch_items WHERE created_at >= :since"),
+    "research_polls": (["watch_id", "ts", "seen", "est"],
+                       "SELECT {cols} FROM research_polls WHERE ts >= :since ORDER BY watch_id, ts"),
     "watches": (["id", "name", "research", "query", "brands", "price_from", "price_to"], None),
     "deals": (["id", "item_id", "title", "brand", "bought_price", "bought_at", "listed_price",
                "listed_at", "sold_price", "sold_at", "costs", "likes", "listing_status"],
@@ -88,7 +90,9 @@ def data_dictionary() -> str:
 
 def export_zip(db, days: int = 365) -> bytes:
     """Все таблицы для анализа одним zip-архивом."""
+    from .engine.analytics import fill_segs
     since = now() - days * 86400
+    fill_segs(db, db.q("SELECT id, brand, title, seg FROM items WHERE seg IS NULL"))   # тип вещи для items.csv
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for name in TABLES:

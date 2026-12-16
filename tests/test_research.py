@@ -336,7 +336,7 @@ def test_start_stop_research(db):
     from vinted_radar.engine.research import find_research, start_research, stop_research
     s = Settings(db)
     w, created = start_research(db, s, "Carhartt WIP")
-    assert created and w.brand_ids == [362, 872289] and w.interval_min == 20
+    assert created and w.brand_ids == [362, 872289] and w.interval_min == 60
     w2, created = start_research(db, s, "carhartt")          # тот же бренд — не дублируем
     assert not created and w2.id == w.id
     assert [x.id for x in stop_research(db, "Carhartt")] == [w.id]
@@ -420,3 +420,173 @@ def test_cli_analytics_and_export(tmp_path, capsys, monkeypatch):
     out = tmp_path / "d.zip"
     main(["export-data", str(out)])
     assert "sample.csv" in zipfile.ZipFile(out).namelist()
+
+
+# ---------------------------------------------------------------- типы вещей, охват, набор брендов
+def test_kind_and_segment_of():
+    from vinted_radar.engine.research import kind_of, parse_brands, segment_of
+    assert kind_of("Doudoune The North Face 700") == "пуховики"
+    assert kind_of("Strickjacke Barbour") == "свитеры"
+    assert kind_of("Carhartt Sweatpants") == "брюки"
+    assert kind_of("Arc'teryx Bonnet d'hiver") == "шапки и кепки"
+    assert kind_of("Winterjacke schwarz") == "куртки и пальто"       # немецкое сложное слово
+    # модель важнее типа; «Polo» в названии бренда — не поло-рубашка
+    assert segment_of("Carhartt", "Carhartt Detroit Jacket") == "Detroit"
+    assert segment_of("Ralph Lauren", "Polo Ralph Lauren Jacke") == "· куртки и пальто"
+    assert segment_of("Ralph Lauren", "Polo Ralph Lauren") is None
+    assert parse_brands("Stone Island, Dr. Martens; Levi's\nstone island,, ") == \
+        ["Stone Island", "Dr. Martens", "Levi's"]
+
+
+def test_bumped_old_items_not_enrolled(db):
+    from vinted_radar.engine.research import FRESH_H
+    s, r = _researcher(db)
+    w = db.save_watch(research_watch("Carhartt"))
+    items = [mk(1), mk(2)]
+    for it in items:
+        db.upsert_item(it)
+    # «поднятое» объявление недельной давности стоит в выдаче среди новых — в выборку не берём
+    assert r.enroll_new(w, items, {1: 2 * H, 2: (FRESH_H + 1) * H}) == 1
+    assert [x[0] for x in db.q("SELECT item_id FROM sample")] == [1]
+
+
+def test_research_poll_no_paging_and_coverage(db):
+    s, client, sender, notifier, poller, _ = setup(db)
+    poller.research = Researcher(db, client, s)
+    s.set("max_pages", 3)
+    w = db.save_watch(research_watch("Ralph Lauren", interval_min=30))
+    client.pages = {1: [mk(i, brand="Ralph Lauren") for i in range(1000, 1010)]}
+    run(poller.run_watch(db.watch(w.id)))                       # первый проход
+    db.x("UPDATE watches SET last_run_at=? WHERE id=?", (now() - 30 * 60, w.id))
+    # за полчаса выложили больше страницы: знакомых в выдаче нет
+    client.pages = {1: [mk(i, brand="Ralph Lauren") for i in range(500_000, 500_000 + 96 * 500, 500)],
+                    2: [mk(i, brand="Ralph Lauren") for i in range(2000, 2010)]}
+    client.calls.clear()
+    run(poller.run_watch(db.watch(w.id)))
+    assert client.calls == [1]                                  # 📊 не листает страницы
+    seen, est = db.q1("SELECT seen, est FROM research_polls WHERE watch_id=?", (w.id,))
+    assert seen == 15 and est > 96                              # 30 в час × полчаса; было больше страницы
+    assert db.q1("SELECT COUNT(*) FROM watch_items WHERE watch_id=? AND state='skip'", (w.id,))[0] == 81
+    cov = A.coverage_by_brand(db, [w.id])
+    assert 0.05 <= cov["ralph lauren"] < 0.2
+    assert db.watch(w.id).interval_min == 30                    # интервал сам не меняется
+
+
+def test_pick_stored_cap(db):
+    s, r = _researcher(db)
+    w = research_watch("Levi's", interval_min=60)
+    items = [mk(i) for i in range(1, 201)]
+    t = now()
+    assert len(r.pick_stored(w, items, t - 3600)) == 30          # 30 в час по умолчанию
+    assert len(r.pick_stored(w, items, t - 2 * 3600)) == 60
+    assert len(r.pick_stored(w, items, t - 60)) == 30            # внеочередной опрос — как обычный
+    assert len(r.pick_stored(w, items[:10], t - 3600)) == 10
+    s.set("research_max_per_hour", 0)                            # 0 — без ограничения
+    assert len(r.pick_stored(w, items, t - 3600)) == 200
+
+
+def test_recent_rate():
+    from vinted_radar.engine.idclock import IdClock
+    t = 1_000_000.0
+    c = IdClock([(t - 40 * H, 0), (t - 3600, 7_020_000), (t, 7_020_000 + 3600 * 200)])
+    assert abs(c.recent_rate() - 200) < 1e-9                    # за последний час — 200 id/с
+    assert c.rate < 200                                          # средний за двое суток меньше
+    assert IdClock([(t, 5)]).recent_rate() == IdClock([(t, 5)]).rate
+
+
+def test_seg_cached_and_versioned(db, monkeypatch):
+    from vinted_radar.engine import research as R
+    db.upsert_item(mk(1, title="Carhartt Detroit Jacket"))
+    db.upsert_item(mk(2, title="Carhartt Shorts"))
+    rows = db.q("SELECT id, brand, title, seg FROM items")
+    assert A.fill_segs(db, rows) == {1: "Detroit", 2: "· шорты"}
+    assert {r[0]: r[1] for r in db.q("SELECT id, seg FROM items")} == {1: "Detroit", 2: "· шорты"}
+    calls = []
+    monkeypatch.setattr(A, "segment_of", lambda b, t: calls.append(t) or "x")
+    A.fill_segs(db, db.q("SELECT id, brand, title, seg FROM items"))
+    assert calls == []                                           # второй раз из базы
+    monkeypatch.setattr(A, "SEG_VERSION", R.SEG_VERSION + 1)     # словари поменялись
+    assert A.fill_segs(db, db.q("SELECT id, brand, title, seg FROM items")) == {1: "x", 2: "x"}
+    assert len(calls) == 2
+
+
+def test_research_poll_seed_and_skip(db):
+    s, client, sender, notifier, poller, _ = setup(db)
+    poller.research = Researcher(db, client, s)
+    w = db.save_watch(research_watch("Carhartt", interval_min=60))
+    # первый проход: в выдаче и вещи двухдневной давности — в базу только последний час
+    client.pages = {1: [mk(i) for i in (10_000_000, 9_990_000, 1_000)]}
+    run(poller.run_watch(db.watch(w.id)))
+    st = dict(db.q("SELECT item_id, state FROM watch_items WHERE watch_id=?", (w.id,)))
+    assert st == {10_000_000: "seen", 9_990_000: "seen", 1_000: "skip"}
+    assert db.item(1_000) is None                                # не хранится
+    assert db.q1("SELECT seg FROM items WHERE id=10000000")[0] == "· куртки и пальто"
+    # «поднятая» старая вещь второй раз не считается новой
+    client.pages = {1: [mk(10_000_001), mk(1_000)]}
+    res = run(poller.run_watch(db.watch(w.id)))
+    assert res.new == 1
+
+
+def test_coverage_and_span_scale_listings(db):
+    s = Settings(db)
+    w = _fill_market(db)                         # 40 объявлений за 10 дней
+    brand = next(g for g in A.segments(db, s, [w.id]) if g.model is None)
+    assert abs(brand.listings_week - 40 / 10 * 7) < 0.5
+    db.x("INSERT INTO research_polls(watch_id, ts, seen, est) VALUES(?,?,?,?)", (w.id, now(), 50, 100))
+    brand2 = next(g for g in A.segments(db, s, [w.id]) if g.model is None)
+    assert abs(brand2.listings_week - 2 * brand.listings_week) < 0.5
+    if brand.econ and brand2.econ:
+        assert abs(brand2.econ.deals_week - 2 * brand.econ.deals_week) < 0.01
+
+
+def test_starter_set(tg, web, ctx):
+    from vinted_radar.engine.research import starter_brands
+
+    from .test_telegram import feed
+    assert len(starter_brands(ctx.settings)) == 8
+    r = web.get("/analytics")
+    assert "Включить набор из 8 брендов" in r.text and "Stone Island" in r.text
+    web.post("/analytics/research", data={"brand": "Stone Island, Levi's"}, follow_redirects=False)
+    assert "Включить набор: ещё 6" in web.get("/analytics").text
+    r = web.post("/analytics/research/starter", follow_redirects=False)
+    assert r.status_code == 303
+    names = sorted(w.name for w in ctx.db.watches() if w.research)
+    assert len(names) == 8 and "📊 Dr. Martens" in names
+    assert "Включить набор" not in web.get("/analytics").text
+
+    app, svc, s = tg
+    feed(svc, "/research start")
+    assert "Stone Island" in s.texts()[-1] and "Dr. Martens" in s.texts()[-1]
+    assert len([w for w in app.db.watches() if w.research]) == 8
+    feed(svc, "/research add Patagonia, Levi's")
+    assert "Patagonia" in s.texts()[-1] and "Уже собираю" in s.texts()[-1]
+
+
+def test_cli_research(tmp_path, capsys, monkeypatch):
+    from vinted_radar.__main__ import main
+    from vinted_radar.engine import research as R
+
+    async def offline(db, settings, client, brand):           # без запроса id бренда к Vinted
+        return R.start_research(db, settings, brand)
+    monkeypatch.setattr(R, "add_research", offline)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    main(["research", "list"])
+    assert "research start" in capsys.readouterr().out
+    main(["research", "start"])
+    out = capsys.readouterr().out
+    assert out.count("＋") == 8 and "Barbour" in out
+    main(["research", "add", "Barbour,", "Patagonia"])
+    out = capsys.readouterr().out
+    assert "= 📊 Barbour" in out and "＋ 📊 Patagonia" in out
+    main(["research", "stop", "Patagonia"])
+    assert "Остановил: 📊 Patagonia" in capsys.readouterr().out
+
+
+def test_analytics_cached(ctx):
+    a = ctx.analytics(90)
+    assert ctx.analytics(90) is a                               # те же данные — из кэша
+    ctx.settings.set("hourly_target", 30)
+    b = ctx.analytics(90)
+    assert b is not a                                           # настройки поменялись — пересчёт
+    _fill_market(ctx.db, n=10)
+    assert ctx.analytics(90) is not b                           # новые данные — пересчёт

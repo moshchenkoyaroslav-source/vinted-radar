@@ -203,6 +203,42 @@ def cmd_analytics(a) -> None:
     print(re.sub(r"</?b>", "", summary_text(summary, segs, limit=12)))
 
 
+def cmd_research(a) -> None:
+    from .engine.research import add_many, parse_brands, starter_brands, stop_research
+    app = _app(no_telegram=True)
+    db = app.db
+    if a.action in ("start", "add"):
+        brands = parse_brands(" ".join(a.brands)) or (starter_brands(app.settings)
+                                                     if a.action == "start" else [])
+        if not brands:
+            print("Какой бренд? Например: vinted-radar research add \"Carhartt, Levi's\"")
+            return
+
+        async def go():
+            try:
+                return await add_many(db, app.settings, app.client, brands)
+            finally:
+                await app.client.close()
+        for w, created in asyncio.run(go()):
+            how = "по id бренда" if w.brand_ids else "по названию"
+            print(f"{'＋' if created else '='} {w.name}: " +
+                  (f"поиск {how}, раз в {w.interval_min:g} мин" if created else "уже собираю"))
+        print("Работающий бот подхватит их в ближайшие минуты.")
+    elif a.action == "stop":
+        stopped = stop_research(db, " ".join(a.brands) or None)
+        print("Остановил: " + (", ".join(w.name for w in stopped) or "ничего"))
+    else:
+        st = app.research.status()
+        for w in st["watches"]:
+            cov = st["coverage"].get(w.id)
+            print(f"{w.name}: раз в {w.interval_min:g} мин"
+                  + (f", в базе ≈ {100 * cov:.0f} % новых" if cov is not None and cov < 0.9 else ""))
+        if not st["watches"]:
+            print("Сбор не включён. vinted-radar research start — набор: "
+                  + ", ".join(starter_brands(app.settings)))
+        print(f"Выборка: {st['total']} вещей, продано {st['by'].get('sold', 0)}, за {st['days']:.0f} дн.")
+
+
 def cmd_backup(a) -> None:
     app = _app(no_telegram=True)
     path = app.db.backup(os.path.join(app.env.data_dir, "backups"), keep=a.keep)
@@ -288,6 +324,10 @@ def main(argv=None) -> None:
     s.add_argument("file", nargs="?", default="vinted-radar-data.zip")
     s.add_argument("--days", type=int, default=365)
     s.set_defaults(fn=cmd_export_data)
+    s = sub.add_parser("research", help="📊 сбор данных: start (набор) | add Бренд, … | stop [Бренд] | list")
+    s.add_argument("action", choices=["start", "add", "stop", "list"])
+    s.add_argument("brands", nargs="*")
+    s.set_defaults(fn=cmd_research)
     s = sub.add_parser("analytics", help="📊 вывод: стоит ли перепродавать")
     s.add_argument("--days", type=int, default=90)
     s.set_defaults(fn=cmd_analytics)

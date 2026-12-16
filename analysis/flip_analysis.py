@@ -93,10 +93,20 @@ plt.show()
 # ## 3. Цена: за сколько выставляют и за сколько продаётся
 
 # %%
-asks = watch_items.merge(items, left_on="item_id", right_on="id")
+asks = watch_items[watch_items["state"] == "seen"].merge(items, left_on="item_id", right_on="id")
 asks = asks[asks["watch_id"].isin(watches.loc[watches["research"] == 1, "id"])]
-ask_by = asks.groupby("brand")["price"].agg(ask_median="median", ask_p25=lambda x: x.quantile(.25),
-                                            listings="size")
+# у массовых брендов в базе случайная часть новых объявлений (research_max_per_hour), а сколько
+# их было на самом деле — в research_polls (est). Одно сохранённое = 1 / охват настоящих.
+polls = t.get("research_polls")
+cov = pd.Series(dtype=float)
+if polls is not None and len(polls):
+    p = polls.groupby("watch_id")[["seen", "est"]].sum()
+    cov = (p["seen"] / p["est"]).clip(0.05, 1)
+asks["weight"] = 1 / asks["watch_id"].map(cov).fillna(1.0)
+# сбор мог идти меньше 30 дней: делим на реальный срок
+span = asks.groupby("brand")["first_seen"].agg(lambda x: min(30, max(1, (x.max() - x.min()) / DAY)))
+ask_by = asks.groupby("brand")["price"].agg(ask_median="median", ask_p25=lambda x: x.quantile(.25))
+ask_by["listings_week"] = asks.groupby("brand")["weight"].sum() / span * 7
 sold = research[research["event"] == 1]
 sold_by = sold.groupby("brand").agg(sold_median=("last_price", "median"), sold_n=("item_id", "size"),
                                     days_median=("days", "median"))
@@ -104,6 +114,20 @@ sold_by["cut_before_sale_%"] = (sold.assign(c=(sold["first_price"] - sold["last_
                                             / sold["first_price"] * 100).groupby("brand")["c"].median())
 prices = ask_by.join(sold_by, how="outer")
 print(prices.round(1))
+
+# %% [markdown]
+# ### 3б. Внутри бренда: модель или тип вещи
+#
+# `seg` — модель («Detroit», «501»), а если её нет в словаре — тип вещи («· куртки и пальто»).
+# Прибыль обычно не у бренда целиком, а у отдельных моделей и типов.
+
+# %%
+s_seg = research.merge(items[["id", "seg"]], left_on="item_id", right_on="id", how="left")
+seg_by = (s_seg[s_seg["seg"].notna()]
+          .groupby(["brand", "seg"])
+          .agg(n=("item_id", "size"), sold=("event", "sum"), sold_median=("last_price", "median"),
+               ask=("first_price", "median")))
+print(seg_by[seg_by["n"] >= 10].sort_values("sold", ascending=False).head(30).round(1))
 
 # %% [markdown]
 # ## 4. Цена решает: дешевле — быстрее?
@@ -146,7 +170,7 @@ e["sell"] = e["sold_median"] * (1 - HAGGLE_PCT / 100)
 e["profit"] = e["sell"] - e["buy_total"]
 e["eur_per_hour"] = e["profit"] / (FLIP_MINUTES / 60)
 deals = asks.join(e["buy"], on="brand")
-e["deals_per_week"] = deals[deals["price"] <= deals["buy"]].groupby("brand").size() / 30 * 7
+e["deals_per_week"] = deals[deals["price"] <= deals["buy"]].groupby("brand")["weight"].sum() / span * 7
 print(e[["buy", "buy_total", "sell", "profit", "eur_per_hour", "deals_per_week", "sold_n"]]
       .sort_values("eur_per_hour", ascending=False).round(1))
 

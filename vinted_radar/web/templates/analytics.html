@@ -110,17 +110,23 @@
     <div class="tile"><span class="muted">Запросов к Vinted</span><b>≈ {{ '%.0f'|format(budget.total) }}/ч</b><span class="muted">из них данные ≈ {{ '%.0f'|format(budget.research) }}</span></div>
   </div>
   {% if st.due > values.research_checks_per_hour * 3 %}<div class="alert warn">Не успеваю перепроверять: в очереди {{ st.due }}. Уменьшите «Вещей в выборку в день» или увеличьте «Перепроверок в час» в <a href="/settings">настройках</a>.</div>{% elif need_h > values.research_checks_per_hour %}<div class="alert warn">При нынешнем наборе нужно ≈ {{ '%.0f'|format(need_h) }} перепроверок в час, а лимит {{ values.research_checks_per_hour|num }}. Очередь будет расти.</div>{% endif %}
+  {% if starter %}
+  <form method="post" action="/analytics/research/starter" class="row" style="margin:10px 0">
+    <button class="primary">📊 Включить набор{% if starter|length < st.starter|length %}: ещё {{ starter|length }}{% else %} из {{ starter|length }} брендов{% endif %}</button>
+    <span class="muted">{{ starter|join(', ') }}</span>
+  </form>
+  {% endif %}
   {% if st.watches %}
-  <table>{% for w in st.watches %}<tr class="{{ 'on' if started == w.id|string }}"><td>{{ w.name }}</td><td class="muted">раз в {{ w.interval_min|num }} мин</td>
+  <table>{% for w in st.watches %}{% set cov = st.coverage.get(w.id) %}<tr class="{{ 'on' if started == w.id|string }}"><td>{{ w.name }}</td><td class="muted">раз в {{ w.interval_min|num }} мин{% if cov is not none and cov < 0.9 %} · <span title="В базе — случайная часть новых объявлений (сколько их на самом деле, считаю по номерам). Цены от этого не искажаются, а «объявлений в неделю» в выводах пересчитаны на все.">в базе ≈ {{ '%.0f'|format(cov * 100) }} % новых</span>{% endif %}</td>
     <td><form method="post" action="/analytics/research/{{ w.id }}/stop" style="margin:0"><button class="sm">Остановить</button></form></td></tr>{% endfor %}</table>
   {% endif %}
   <form method="post" action="/analytics/research" class="row" style="margin-top:10px">
-    <input name="brand" id="research-brand" placeholder="Бренд, например Carhartt" list="research-brands" style="max-width:280px" required>
+    <input name="brand" id="research-brand" placeholder="Бренд или несколько через запятую" list="research-brands" style="max-width:320px" required>
     <datalist id="research-brands">{% for b in brands %}<option value="{{ b }}">{% endfor %}</datalist>
     <button class="primary">📊 Собирать данные</button>
   </form>
   <div class="chips" data-fill="research-brand">{% for b in brands[:12] %}<button type="button" class="chip" data-v="{{ b }}">{{ b }}</button>{% endfor %}</div>
-  <p class="hint">Начните с 3–5 брендов, которые хотите перепродавать. Каждый бренд — ≈ 3 запроса в час на поиск плюс общие перепроверки.</p>
+  <p class="hint">Каждый бренд — 1 запрос в час на поиск плюс общие перепроверки. У массовых брендов за час выкладывают больше страницы выдачи: сколько именно, считаю по номерам объявлений, а в базу кладу не больше {{ values.research_max_per_hour|num }} в час. Набор меняется в <a href="/settings">настройках</a> («📊 Набор брендов»).</p>
 </section>
 
 <section class="panel" id="yours">

@@ -112,7 +112,13 @@ SETTING_LABELS = {
                                  "нужно ≈ выборка в день × 7 / 24"),
     "research_track_finds": ("📊 Следить и за находками", "продаются ли 💰/🔥 находки на самом деле — "
                              "до 40 в день"),
-    "research_interval_min": ("📊 Интервал 📊-наблюдений, мин", "для новых; 20 мин хватает"),
+    "research_interval_min": ("📊 Опрашивать бренд раз в, мин",
+                              "для новых 📊-наблюдений; чаще не нужно: сколько выложили сверх "
+                              "страницы выдачи, считаю по номерам объявлений"),
+    "research_max_per_hour": ("📊 Хранить объявлений бренда в час, не больше",
+                              "остальные только считаю: для цен хватает, а база не раздувается"),
+    "research_starter": ("📊 Набор брендов", "через запятую; включается кнопкой на «Аналитике» "
+                         "или /research start"),
     "research_keep_days": ("📊 Хранить данные, дней", "выборка не удаляется никогда; это про "
                            "списки объявлений для цен"),
     "flip_minutes": ("Минут на одну перепродажу", "поиск, переписка, забрать/отправить, фото, "
@@ -124,6 +130,13 @@ SETTING_LABELS = {
 }
 ANALYTICS_SETTINGS = ["hourly_target", "flip_minutes", "hours_per_week", "haggle_pct", "deal_pct",
                       "default_shipping", "packaging_cost"]
+
+
+def starter_left(st: dict) -> list[str]:
+    """Бренды из набора, которые ещё не собираются."""
+    from ..engine.research import brand_key
+    on = {brand_key(b) for w in st["watches"] for b in w.brand_names}
+    return [b for b in st.get("starter", []) if brand_key(b) not in on]
 
 
 def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль маршрутов
@@ -703,7 +716,7 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
                     need_h=need_h, budget=b, V=VERDICT_LABEL, MIN_SOLD=MIN_SOLD,
                     MIN_SAMPLE=MIN_SAMPLE, saved=saved, started=started,
                     keys=ANALYTICS_SETTINGS, labels=SETTING_LABELS, values=settings.all(),
-                    brands=choices.popular_brands())
+                    brands=choices.popular_brands(), starter=starter_left(st))
 
     @app.post("/analytics/settings")
     async def analytics_settings(request: Request):
@@ -718,12 +731,21 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
 
     @app.post("/analytics/research")
     async def analytics_research(brand: str = Form("")):
-        from ..engine.research import add_research
-        if not brand.strip():
+        from ..engine.research import add_many, parse_brands
+        brands = parse_brands(brand)
+        if not brands:
             return RedirectResponse("/analytics#collect", status_code=303)
-        w, _ = await add_research(db, settings, ctx.client, brand)
+        res = await add_many(db, settings, ctx.client, brands)
         ctx.poller.wake.set()
-        return RedirectResponse(f"/analytics?started={w.id}#collect", status_code=303)
+        return RedirectResponse(f"/analytics?started={res[0][0].id}#collect", status_code=303)
+
+    @app.post("/analytics/research/starter")
+    async def analytics_research_starter():
+        from ..engine.research import add_many, starter_brands
+        res = await add_many(db, settings, ctx.client, starter_brands(settings))
+        if res:
+            ctx.poller.wake.set()
+        return RedirectResponse("/analytics#collect", status_code=303)
 
     @app.post("/analytics/research/{wid}/stop")
     async def analytics_research_stop(wid: int):

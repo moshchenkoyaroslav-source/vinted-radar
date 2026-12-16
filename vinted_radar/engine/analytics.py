@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 
 from ..util import median, now
 from .market import quantile
-from .research import brand_key, model_of
+from .research import SEG_VERSION, brand_key, segment_of
 
 DAY = 86400.0
 PRICE_BUCKETS = [(0, 0.8, "дешевле рынка на 20 %+"), (0.8, 0.95, "чуть дешевле рынка"),
@@ -69,10 +69,17 @@ def km_median(curve) -> float | None:
 
 
 def bootstrap_median(vals: list[float], n: int = 300, seed: int = 7) -> tuple[float, float] | None:
-    if len(vals) < 5:
+    """95 % интервал медианы. До 60 значений — бутстрэп; больше — по порядковым статистикам
+    (биномиальный интервал без предположений о распределении): то же, но без 300 пересортировок."""
+    m = len(vals)
+    if m < 5:
         return None
+    if m > 60:
+        s = sorted(vals)
+        half = 1.96 * math.sqrt(m) / 2
+        return s[max(0, int(m / 2 - half))], s[min(m - 1, int(math.ceil(m / 2 + half)))]
     rng = random.Random(seed)
-    meds = sorted(median([rng.choice(vals) for _ in vals]) for _ in range(n))
+    meds = sorted(median(rng.choices(vals, k=m)) for _ in range(n))
     return meds[int(n * 0.025)], meds[int(n * 0.975) - 1]
 
 
@@ -96,16 +103,39 @@ class Obs:
     rel: float | None = None      # цена / медиана сегмента
 
 
+def fill_segs(db, rows) -> dict[int, str | None]:
+    """id → модель/тип вещи. Посчитанное хранится в items.seg: заголовков за месяц — сотни тысяч,
+    а Pi разбирает их в разы медленнее ноутбука. Словари поменялись (SEG_VERSION) — пересчёт."""
+    if db.get_setting("seg_version") != SEG_VERSION:
+        db.x("UPDATE items SET seg=NULL WHERE seg IS NOT NULL")
+        db.set_setting("seg_version", SEG_VERSION)
+        rows = [dict(r, seg=None) for r in rows]
+    out, todo = {}, []
+    for r in rows:
+        s = r["seg"]
+        if s is None:
+            s = segment_of(r["brand"], r["title"]) or ""
+            todo.append((s, r["id"]))
+        out[r["id"]] = s or None
+    if todo:
+        with db.tx():
+            db.conn.executemany("UPDATE items SET seg=? WHERE id=?", todo)
+    return out
+
+
 def load_obs(db, days: int = 90, source: str | None = "research", t: float | None = None) -> list[Obs]:
     t = t or now()
-    sql = """SELECT s.*, i.brand, i.title, i.size, i.condition_id, i.catalog_id, i.favourites
+    sql = """SELECT s.*, i.id, i.brand, i.title, i.seg, i.size, i.condition_id, i.catalog_id,
+                    i.favourites
              FROM sample s JOIN items i ON i.id=s.item_id WHERE s.enrolled_at >= ?"""
     args: list = [t - days * DAY]
     if source:
         sql += " AND s.source=?"
         args.append(source)
+    rows = db.q(sql, args)
+    segs = fill_segs(db, rows)
     out = []
-    for r in db.q(sql, args):
+    for r in rows:
         listed = r["listed_at"] or r["enrolled_at"]
         if r["outcome"] == "sold":
             seen_alive = r["last_active"] or listed
@@ -115,7 +145,7 @@ def load_obs(db, days: int = 90, source: str | None = "research", t: float | Non
             dur, ev = (r["last_active"] or listed) - listed, 0
         else:
             dur, ev = (r["last_check"] or r["last_active"] or listed) - listed, 0
-        out.append(Obs(r["item_id"], r["brand"] or "—", model_of(r["brand"], r["title"]), r["size"],
+        out.append(Obs(r["item_id"], r["brand"] or "—", segs[r["id"]], r["size"],
                        r["condition_id"], r["catalog_id"], r["source"], r["first_price"],
                        r["last_price"], r["outcome"], max(dur, 0) / DAY, ev,
                        r["last_favourites"] if r["last_favourites"] is not None else r["favourites"]))
@@ -123,16 +153,19 @@ def load_obs(db, days: int = 90, source: str | None = "research", t: float | Non
 
 
 def asks(db, research_ids: list[int], days: int = 30, t: float | None = None) -> list[tuple]:
-    """(brand, title, price, first_seen) всех объявлений, которые видели 📊-наблюдения."""
+    """(id, brand, title, price, first_seen, модель/тип) объявлений, которые сохранили
+    📊-наблюдения (без «поднятых» старых и без тех, что сверх research_max_per_hour)."""
     if not research_ids:
         return []
     t = t or now()
     marks = ",".join("?" * len(research_ids))
-    return [tuple(r) for r in db.q(
-        f"""SELECT DISTINCT i.id, i.brand, i.title, i.price, i.first_seen FROM items i
-            JOIN watch_items wi ON wi.item_id=i.id
-            WHERE wi.watch_id IN ({marks}) AND i.first_seen >= ? AND i.price > 0""",
-        [*research_ids, t - days * DAY])]
+    rows = db.q(f"""SELECT DISTINCT i.id, i.brand, i.title, i.price, i.first_seen, i.seg FROM items i
+                    JOIN watch_items wi ON wi.item_id=i.id
+                    WHERE wi.watch_id IN ({marks}) AND wi.state='seen'
+                      AND i.first_seen >= ? AND i.price > 0""",
+                [*research_ids, t - days * DAY])
+    segs = fill_segs(db, rows)
+    return [(r["id"], r["brand"], r["title"], r["price"], r["first_seen"], segs[r["id"]]) for r in rows]
 
 
 # ================================================================ сегменты
@@ -197,7 +230,10 @@ def _p(curve, days: float) -> tuple[float, tuple]:
 
 
 def build_segment(brand: str, model: str | None, obs: list[Obs], ask_rows: list[tuple],
-                  settings, ask_days: int = 30) -> Segment:
+                  settings, ask_days: float = 30, coverage: float = 1.0) -> Segment:
+    """ask_days — за сколько дней ask_rows; coverage — какую долю новых объявлений бренда
+    📊-наблюдение успело увидеть (у массовых брендов за опрос выкладывают больше страницы)."""
+    per_week = 7 / max(ask_days, 1.0) / min(max(coverage, 0.05), 1.0)
     seg = Segment(brand, model, n=len(obs))
     seg.sold = sum(o.event for o in obs)
     seg.deleted = sum(o.outcome == "deleted" for o in obs)
@@ -205,7 +241,7 @@ def build_segment(brand: str, model: str | None, obs: list[Obs], ask_rows: list[
     if prices:
         seg.ask_median = quantile(prices, 0.5)
         seg.ask_p25 = quantile(prices, 0.25)
-        seg.listings_week = len(prices) / ask_days * 7
+        seg.listings_week = len(prices) * per_week
     elif obs:
         fp = sorted(o.first_price for o in obs if o.first_price)
         if fp:
@@ -236,12 +272,13 @@ def build_segment(brand: str, model: str | None, obs: list[Obs], ask_rows: list[
                 if b:
                     c = kaplan_meier([o.days for o in b], [o.event for o in b])
                     seg.buckets.append((label, len(b), _p(c, 7)[0], _p(c, 30)[0]))
-    seg.econ = economics(seg, prices, settings, ask_days)
+    seg.econ = economics(seg, prices, settings, per_week)
     seg.verdict, seg.reason = verdict(seg, settings)
     return seg
 
 
-def economics(seg: Segment, prices: list[float], settings, ask_days: int = 30) -> Economics | None:
+def economics(seg: Segment, prices: list[float], settings, per_week: float = 7 / 30
+              ) -> Economics | None:
     """Если купить на 💰-уровне (ниже медианы на deal_pct) и продать по цене продаж минус торг."""
     if not seg.ask_median or not seg.sold_median:
         return None
@@ -255,7 +292,7 @@ def economics(seg: Segment, prices: list[float], settings, ask_days: int = 30) -
     p30 = seg.p30 if seg.p30 is not None else 0.0
     expected = p30 * profit + (1 - p30) * (profit - 0.25 * sell)   # не ушло за месяц → −25 %
     minutes = max(float(settings["flip_minutes"] or 40), 1)
-    deals_week = sum(1 for p in prices if p <= buy) / ask_days * 7 if prices else 0.0
+    deals_week = sum(1 for p in prices if p <= buy) * per_week if prices else 0.0
     return Economics(round(buy, 2), round(buy_total, 2), round(sell, 2), round(profit, 2),
                      profit / buy_total if buy_total else 0.0, round(expected, 2),
                      round(expected / (minutes / 60), 2),
@@ -289,39 +326,71 @@ def segments(db, settings, research_ids: list[int], days: int = 90, min_n: int =
     """Сегменты «бренд + модель» и «бренд целиком», лучшие сверху."""
     obs = load_obs(db, days, source)
     ask_rows = asks(db, research_ids, 30)
+    cov = coverage_by_brand(db, research_ids, 30)
     by_brand: dict[str, list[Obs]] = {}
     for o in obs:
         by_brand.setdefault(brand_key(o.brand), []).append(o)
     asks_by: dict[str, list[tuple]] = {}
+    seg_of: dict[int, str | None] = {}
     for r in ask_rows:
         asks_by.setdefault(brand_key(r[1]), []).append(r)
+        seg_of[r[0]] = r[5]
     out = []
     for bk, group in by_brand.items():
         name = _display_brand(group)
         a = asks_by.get(bk, [])
+        # сбор мог начаться меньше 30 дней назад: делим на реальный срок, а не на 30
+        span = min(30.0, max(1.0, (now() - min(r[4] for r in a)) / DAY)) if a else 30.0
+        c = cov.get(bk, 1.0)
         # цена «дешевле/дороже рынка» — относительно своей модели: иначе у бренда с дорогими
         # и дешёвыми моделями «дорогие» окажутся просто другой моделью (парадокс Симпсона)
         by_model: dict[str, list[float]] = {}
+        rows_by_model: dict[str, list[tuple]] = {}
         for r in a:
-            m = model_of(r[1], r[2])
-            if m and r[3]:
-                by_model.setdefault(m, []).append(r[3])
+            m = seg_of[r[0]]
+            if m:
+                rows_by_model.setdefault(m, []).append(r)
+                if r[3]:
+                    by_model.setdefault(m, []).append(r[3])
+        model_med = {m: median(p) for m, p in by_model.items() if len(p) >= 5}
         for o in group:
-            prices = by_model.get(o.model or "")
-            if o.first_price and prices and len(prices) >= 5:
-                o.rel = o.first_price / median(prices)
-        out.append(build_segment(name, None, group, a, settings))
+            med = model_med.get(o.model or "")
+            if o.first_price and med:
+                o.rel = o.first_price / med
+        out.append(build_segment(name, None, group, a, settings, span, c))
         models: dict[str, list[Obs]] = {}
         for o in group:
             if o.model:
                 models.setdefault(o.model, []).append(o)
         for m, mo in models.items():
             if len(mo) >= min_n:
-                ma = [r for r in a if model_of(r[1], r[2]) == m]
-                out.append(build_segment(name, m, mo, ma, settings))
+                out.append(build_segment(name, m, mo, rows_by_model.get(m, []), settings, span, c))
     rank = {"yes": 0, "weak": 1, "slow": 2, "rare": 3, "no": 4, "data": 5}
     out.sort(key=lambda s: (rank[s.verdict], -(s.econ.per_hour if s.econ else -1e9), -s.n))
     return out
+
+
+def coverage_by_brand(db, research_ids: list[int], days: int = 30, t: float | None = None
+                      ) -> dict[str, float]:
+    """Доля новых объявлений бренда, которую видели 📊-наблюдения (1.0 — все).
+
+    Пишется после каждого опроса (research_polls): seen — сколько новых увидели, est — сколько их
+    было на самом деле (если в выдаче не нашлось ни одной знакомой вещи, оценка по разбросу id)."""
+    if not research_ids:
+        return {}
+    t = t or now()
+    marks = ",".join("?" * len(research_ids))
+    seen: dict[str, list[int]] = {}
+    for r in db.q(f"""SELECT watch_id, SUM(seen), SUM(est) FROM research_polls
+                      WHERE watch_id IN ({marks}) AND ts >= ? GROUP BY watch_id""",
+                  [*research_ids, t - days * DAY]):
+        w = db.watch(r[0])
+        if w is None or not r[2]:
+            continue
+        acc = seen.setdefault(brand_key(w.brand_names[0] if w.brand_names else w.name), [0, 0])
+        acc[0] += r[1] or 0
+        acc[1] += r[2]
+    return {k: max(0.05, min(1.0, a / b)) for k, (a, b) in seen.items() if b}
 
 
 def _display_brand(group: list[Obs]) -> str:
