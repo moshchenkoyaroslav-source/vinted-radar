@@ -159,8 +159,9 @@ def test_auto_update_off_and_hour(app, monkeypatch):
 
     from vinted_radar.notify.schedule import tz
     hour = datetime.now(tz(app.settings["timezone"])).hour
-    app.settings.set("auto_update_hour", (hour + 5) % 24)
-    assert asyncio.run(app.check_auto_update()) == "not now"
+    if hour < 23:                                   # час ещё не наступил — не проверяю
+        app.settings.set("auto_update_hour", hour + 1)
+        assert asyncio.run(app.check_auto_update()) == "not now"
     app.settings.set("auto_update_hour", hour)
     assert asyncio.run(app.check_auto_update()) == "notified"
     assert asyncio.run(app.check_auto_update()) == "done"           # раз в день

@@ -198,4 +198,10 @@ def git_version(root: str = ROOT) -> str:
 def restart_process() -> None:
     """Перезапустить себя тем же интерпретатором с теми же аргументами (работает и без systemd)."""
     logging.shutdown()
-    os.execv(sys.executable, [sys.executable, "-m", "vinted_radar", *sys.argv[1:]])
+    args = [sys.executable, "-m", "vinted_radar", *sys.argv[1:]]
+    if sys.platform == "win32":
+        import subprocess
+        # без окна и отдельно от родителя; вывод (лог) наследуется
+        subprocess.Popen(args, creationflags=0x08000000 | 0x00000008, close_fds=False)  # NO_WINDOW | DETACHED
+        os._exit(0)
+    os.execv(sys.executable, args)

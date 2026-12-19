@@ -216,8 +216,8 @@ class App:
         local = datetime.now(tz(str(self.settings["timezone"])))
         today = local.strftime("%Y-%m-%d")
         if not force:
-            if local.hour != int(self.settings["auto_update_hour"]):
-                return "not now"
+            if local.hour < int(self.settings["auto_update_hour"]):     # после этого часа, раз в день:
+                return "not now"                                         # компьютер мог спать ровно в него
             if self.db.get_setting("update_checked_day") == today:
                 return "done"
         self.db.set_setting("update_checked_day", today)
