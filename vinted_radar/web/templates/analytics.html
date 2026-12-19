@@ -147,6 +147,12 @@
     <button class="primary" title="Около 150–250 брендов: популярные на vinted.de и те, что нашлись в свежей выдаче">📊 Все бренды сразу</button>
     <span class="muted">{% if bulk %}Добавляю в фоне, это несколько минут (по запросу на бренд). Обновите страницу позже. {% endif %}Потом лишние можно остановить. Каждый бренд ≈ 1 запрос в час.</span>
   </form>
+  <form method="post" action="/analytics/research/snapshot" class="row" style="margin:10px 0">
+    <input name="brand" placeholder="Бренд, например Carhartt" style="max-width:240px" required value="{{ snap }}">
+    <select name="pages"><option value="10">≈ 1000 вещей</option><option value="20" selected>≈ 2000 вещей</option><option value="40">≈ 4000 вещей</option></select>
+    <button class="primary" title="Один раз пройти по страницам выдачи бренда «сначала новые»">📸 Снимок бренда</button>
+    <span class="muted">{% if snap %}Собираю «{{ snap }}» в фоне, пара минут (страница в 3 с). Обновите страницу. {% endif %}Разово, без перепроверок.</span>
+  </form>
   {% if st.watches %}
   <details {{ 'open' if st.watches|length <= 12 }}><summary class="muted">Бренды в сборе: {{ st.watches|length }}</summary>
   <table>{% for w in st.watches %}{% set cov = st.coverage.get(w.id) %}<tr class="{{ 'on' if started == w.id|string }}"><td>{{ w.name }}</td><td class="muted">раз в {{ w.interval_min|num }} мин{% if cov is not none and cov < 0.9 %} · <span title="В базе — случайная часть новых объявлений (сколько их на самом деле, считаю по номерам). Цены от этого не искажаются, а «объявлений в неделю» в выводах пересчитаны на все.">в базе ≈ {{ '%.0f'|format(cov * 100) }} % новых</span>{% endif %}</td>

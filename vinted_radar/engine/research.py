@@ -323,6 +323,37 @@ async def add_all(db, settings, client, discover_pages: int = 20) -> list[tuple[
     return await add_many(db, settings, client, brands[:MAX_BRANDS])
 
 
+async def snapshot_brand(db, settings, client, brand: str, pages: int = 20, progress=None) -> dict:
+    """Разовый снимок: листает выдачу бренда «сначала новые» на pages страниц (≈ 96 вещей каждая)
+    и сохраняет всё для таблицы цен. В выборку для перепроверок не попадает; объявления старше
+    FRESH_H помечены в items.first_seen как обычно, поэтому цены «хвоста» чуть выше свежих."""
+    from .filters import brand_matches
+    w, _ = await add_research(db, settings, client, brand)
+    stored = seen_total = 0
+    for p in range(1, pages + 1):
+        try:
+            items = await client.search(w, p)
+        except Exception as e:  # noqa: BLE001 — что успели, то сохранено
+            log.info("снимок %s: страница %s не открылась: %s", brand, p, e)
+            break
+        if not items:
+            break
+        seen_total += len(items)
+        with db.tx():
+            for it in items:
+                if not brand_matches(it.brand, w.brand_names):
+                    continue
+                if db.q1("SELECT 1 FROM watch_items WHERE watch_id=? AND item_id=?", (w.id, it.id)):
+                    continue
+                db.upsert_item(it)
+                db.set_seg(it.id, segment_of(it.brand, it.title), category_of(it.brand, it.title))
+                db.add_watch_item(w.id, it.id, "seen")
+                stored += 1
+        if progress:
+            progress(p, stored)
+    return {"brand": brand, "pages": p if seen_total else 0, "seen": seen_total, "stored": stored}
+
+
 def stop_research(db, brand: str | None = None) -> list[Watch]:
     """Остановить сбор (по бренду или весь). Собранное остаётся, перепроверки идут дальше."""
     out = []

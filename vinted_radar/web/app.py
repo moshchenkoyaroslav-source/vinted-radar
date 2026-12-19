@@ -746,7 +746,7 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
                              started: str = "", brand_filter: str = Query("", alias="brand"),
                              kind_filter: str = Query("", alias="kind"),
                              cat_filter: str = Query("", alias="cat"),
-                             bulk: str = ""):
+                             bulk: str = "", snap: str = ""):
         from ..engine.analytics import MIN_SAMPLE, MIN_SOLD, VERDICT_LABEL
         from ..engine.research import category_names
         from ..engine.budget import plan
@@ -773,7 +773,7 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
                     keys=ANALYTICS_SETTINGS, labels=SETTING_LABELS, values=settings.all(),
                     brands=choices.popular_brands(), starter=starter_left(st),
                     prices=price_rows(db, st, brand_filter, kind_filter, cat_filter),
-                    price_brand=brand_filter, price_kind=kind_filter, price_cat=cat_filter, bulk=bool(bulk),
+                    price_brand=brand_filter, price_kind=kind_filter, price_cat=cat_filter, bulk=bool(bulk), snap=snap,
                     categories=category_names(),
                     price_brands=sorted({w.brand_names[0] for w in st["watches"] if w.brand_names}),
                     speed=speed_info(settings, len(st["watches"])), presets=SPEED_PRESETS,
@@ -846,6 +846,19 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
                 ctx.poller.wake.set()
             ctx.bulk_task = asyncio.create_task(go(), name="research-all")
         return RedirectResponse("/analytics?bulk=1#collect", status_code=303)
+
+    @app.post("/analytics/research/snapshot")
+    async def analytics_research_snapshot(brand: str = Form(...), pages: int = Form(20)):
+        """Разовый большой снимок одного бренда (в фоне). Для просмотра, как работает таблица цен."""
+        from ..engine.research import snapshot_brand
+        brand = " ".join(brand.split())[:60]
+        pages = max(1, min(pages, 40))
+        if brand and (not getattr(ctx, "snap_task", None) or ctx.snap_task.done()):
+            async def go():
+                await snapshot_brand(db, settings, ctx.client, brand, pages)
+                ctx.poller.wake.set()
+            ctx.snap_task = asyncio.create_task(go(), name="research-snapshot")
+        return RedirectResponse(f"/analytics?snap={brand}#collect", status_code=303)
 
     @app.post("/analytics/research/{wid}/stop")
     async def analytics_research_stop(wid: int):

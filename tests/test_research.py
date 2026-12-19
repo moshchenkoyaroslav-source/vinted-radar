@@ -697,3 +697,30 @@ def test_all_brands_button(web, ctx):
     r = web.post("/analytics/research/all", follow_redirects=False)
     assert r.status_code == 303 and "bulk=1" in r.headers["location"]
     assert "в фоне" in web.get("/analytics?bulk=1").text
+
+
+def test_brand_snapshot(db, web, ctx):
+    import asyncio
+
+    from vinted_radar.engine import research as R
+
+    class C:
+        async def brands(self, q):
+            return []
+
+        async def search(self, w, page):
+            if page > 3:
+                return []
+            return [mk(page * 100 + k, brand="Carhartt" if k < 8 else "Other", price=10 + k, title="Carhartt Mütze")
+                    for k in range(10)]
+
+    s = Settings(db)
+    r = asyncio.run(R.snapshot_brand(db, s, C(), "Carhartt", pages=10))
+    assert r["seen"] == 30 and r["stored"] == 24
+    again = asyncio.run(R.snapshot_brand(db, s, C(), "Carhartt", pages=10))
+    assert again["stored"] == 0                                  # повтор ничего не дублирует
+    rows = A.price_table(db, [w.id for w in db.watches() if w.research])
+    assert any(x.brand == "Carhartt" and x.seg is None and x.n == 24 for x in rows)
+    assert "Снимок бренда" in web.get("/analytics").text
+    assert web.post("/analytics/research/snapshot", data={"brand": "Levi's", "pages": 1},
+                    follow_redirects=False).status_code == 303

@@ -513,7 +513,7 @@ ollama pull gemma3:4b
 | `capture` | сохранить образцы ответов Vinted в `fixtures.zip` (для отладки парсеров) |
 | `watch list\|add\|rm\|pause\|resume` | наблюдения (`add "carhartt jacke" --max 40 --size L`) |
 | `export` / `import файл.yaml` | перенос наблюдений и блок-листа |
-| `research all` · `research start` · `research add "A, B"` · `research stop [бренд]` · `research list` | 📊 сбор данных: набор брендов, свои бренды, остановить, что собирается |
+| `research snapshot "Бренд"` · `research all` · `research start` · `research add "A, B"` · `research stop [бренд]` · `research list` | 📊 сбор данных: набор брендов, свои бренды, остановить, что собирается |
 | `analytics [--days 90]` | 📊 вывод «стоит ли перепродавать» по собранным данным |
 | `export-data [файл.zip]` | собранные данные для своего анализа (CSV + описание) |
 | `backup`, `password`, `info`, `settings [ключ значение]` | служебное |
