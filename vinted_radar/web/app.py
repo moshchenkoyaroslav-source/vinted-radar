@@ -132,6 +132,33 @@ ANALYTICS_SETTINGS = ["hourly_target", "flip_minutes", "hours_per_week", "haggle
                       "default_shipping", "packaging_cost"]
 
 
+# скорость сбора: название → (вещей в выборку в день, перепроверок в час, интервал бренда, мин)
+SPEED_PRESETS = {
+    "calm": ("Спокойно", 100, 25, 60),
+    "fast": ("Быстрее", 200, 50, 45),
+    "max": ("Максимум", 300, 70, 30),
+}
+SPEED_LIMITS = {                      # границы полей: (мин, макс)
+    "research_sample_per_day": (10, 600),
+    "research_checks_per_hour": (5, 120),
+    "research_interval_min": (15, 240),
+    "research_max_per_hour": (5, 200),
+}
+CHECKS_PER_ITEM = 4.5                 # сколько проверок в среднем получает вещь (продают и раньше)
+
+
+def speed_info(settings, n_brands: int) -> dict:
+    """Что даёт текущая скорость: запросов в час, хватает ли проверок, сколько вещей за 2 недели."""
+    sample = float(settings["research_sample_per_day"] or 0)
+    checks = float(settings["research_checks_per_hour"] or 0)
+    interval = max(15.0, float(settings["research_interval_min"] or 60))
+    need = sample * CHECKS_PER_ITEM / 24
+    searches = n_brands * 60 / interval
+    return {"need": need, "checks": checks, "searches": searches, "total": searches + checks,
+            "ok": checks >= need, "warn": float(settings["requests_per_hour_warn"] or 0),
+            "items_2w": int(min(sample, checks * 24 / CHECKS_PER_ITEM) * 14)}
+
+
 def starter_left(st: dict) -> list[str]:
     """Бренды из набора, которые ещё не собираются."""
     from ..engine.research import brand_key
@@ -716,7 +743,9 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
                     need_h=need_h, budget=b, V=VERDICT_LABEL, MIN_SOLD=MIN_SOLD,
                     MIN_SAMPLE=MIN_SAMPLE, saved=saved, started=started,
                     keys=ANALYTICS_SETTINGS, labels=SETTING_LABELS, values=settings.all(),
-                    brands=choices.popular_brands(), starter=starter_left(st))
+                    brands=choices.popular_brands(), starter=starter_left(st),
+                    speed=speed_info(settings, len(st["watches"])), presets=SPEED_PRESETS,
+                    limits=SPEED_LIMITS, speed_saved=request.query_params.get("speed"))
 
     @app.post("/analytics/settings")
     async def analytics_settings(request: Request):
@@ -728,6 +757,34 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
                 except ValueError:
                     pass
         return RedirectResponse("/analytics?saved=1#yours", status_code=303)
+
+    @app.post("/analytics/speed")
+    async def analytics_speed(request: Request):
+        """Скорость сбора: готовый вариант или свои числа. Интервал применяется ко всем 📊-брендам."""
+        f = await request.form()
+        vals = {}
+        p = SPEED_PRESETS.get(str(f.get("preset") or ""))
+        if p:
+            vals = {"research_sample_per_day": p[1], "research_checks_per_hour": p[2],
+                    "research_interval_min": p[3]}
+        else:
+            for k in SPEED_LIMITS:
+                if k in f:
+                    try:
+                        vals[k] = float(str(f.get(k)).replace(",", "."))
+                    except ValueError:
+                        pass
+        for k, v in vals.items():
+            lo, hi = SPEED_LIMITS[k]
+            settings.set(k, int(max(lo, min(hi, v))))
+        if "research_interval_min" in vals:
+            every = float(settings["research_interval_min"])
+            for w in db.watches():
+                if w.research and w.interval_min != every:
+                    w.interval_min = every
+                    db.save_watch(w)
+            ctx.poller.wake.set()
+        return RedirectResponse("/analytics?speed=1#speed", status_code=303)
 
     @app.post("/analytics/research")
     async def analytics_research(brand: str = Form("")):

@@ -610,3 +610,20 @@ def test_app_keeps_running_after_update_check(ctx, monkeypatch):
         ctx._stop.set()
         await asyncio.wait_for(t, 10)
     asyncio.run(go())
+
+
+def test_speed_panel_and_presets(web, ctx):
+    r = web.get("/analytics")
+    assert r.status_code == 200 and "Скорость сбора" in r.text and "Спокойно" in r.text
+    web.post("/analytics/speed", data={"preset": "fast"}, follow_redirects=False)
+    assert ctx.settings["research_sample_per_day"] == 200 and ctx.settings["research_checks_per_hour"] == 50
+    # свои числа: границы соблюдаются, интервал применяется ко всем 📊-брендам
+    web.post("/analytics/research", data={"brand": "Levi's, Barbour"}, follow_redirects=False)
+    web.post("/analytics/speed", data={"research_sample_per_day": "99999", "research_checks_per_hour": "1",
+                                       "research_interval_min": "5", "research_max_per_hour": "abc"},
+             follow_redirects=False)
+    assert ctx.settings["research_sample_per_day"] == 600 and ctx.settings["research_checks_per_hour"] == 5
+    assert ctx.settings["research_interval_min"] == 15 and ctx.settings["research_max_per_hour"] == 30
+    assert {w.interval_min for w in ctx.db.watches() if w.research} == {15.0}
+    assert "очередь будет расти" in web.get("/analytics").text          # 5 проверок/ч на 600 вещей в день
+    assert ctx.settings["research_track_finds"] is True                 # чужие настройки на месте

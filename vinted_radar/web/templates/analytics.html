@@ -129,6 +129,28 @@
   <p class="hint">Каждый бренд — 1 запрос в час на поиск плюс общие перепроверки. У массовых брендов за час выкладывают больше страницы выдачи: сколько именно, считаю по номерам объявлений, а в базу кладу не больше {{ values.research_max_per_hour|num }} в час. Набор меняется в <a href="/settings">настройках</a> («📊 Набор брендов»).</p>
 </section>
 
+<section class="panel" id="speed">
+  <h2 style="margin-top:0">Скорость сбора</h2>
+  <p class="muted" style="margin-top:0">Чем больше вещей в выборке и чем чаще перепроверки, тем быстрее копятся продажи и тем раньше будут выводы. Платите вы запросами к Vinted: чем их больше в час, тем выше риск блокировки.</p>
+  {% if speed_saved %}<div class="alert">Сохранено.</div>{% endif %}
+  <form method="post" action="/analytics/speed" class="row" style="gap:8px;flex-wrap:wrap">
+    {% for key, p in presets.items() %}<button name="preset" value="{{ key }}" class="{{ 'primary' if values.research_sample_per_day == p[1] and values.research_checks_per_hour == p[2] and values.research_interval_min == p[3] }}">{{ p[0] }}: {{ p[1] }} в день · {{ p[2] }} проверок/ч</button>{% endfor %}
+  </form>
+  <div class="tiles" style="margin-top:12px">
+    <div class="tile"><span class="muted">Запросов к Vinted</span><b>≈ {{ '%.0f'|format(speed.total) }}/ч</b><span class="muted">поиски {{ '%.0f'|format(speed.searches) }} + проверки {{ '%.0f'|format(speed.checks) }}{% if speed.warn %} · предупреждаю от {{ speed.warn|num }}{% endif %}</span></div>
+    <div class="tile"><span class="muted">Вещей в выборке за 2 недели</span><b>≈ {{ speed.items_2w }}</b><span class="muted">ориентир: продаётся примерно треть–половина</span></div>
+  </div>
+  {% if not speed.ok %}<div class="alert warn">Проверок в час ({{ speed.checks|num }}) меньше, чем нужно для такой выборки (≈ {{ '%.0f'|format(speed.need) }}): очередь будет расти. Увеличьте «Перепроверок в час» или уменьшите «Вещей в выборку».</div>{% endif %}
+  {% if speed.warn and speed.total > speed.warn %}<div class="alert warn">Это больше {{ speed.warn|num }} запросов в час: растёт риск блокировки Vinted.</div>{% endif %}
+  <form method="post" action="/analytics/speed" class="grid stats" style="margin-top:12px">
+    <label>Вещей в выборку в день<input name="research_sample_per_day" value="{{ values.research_sample_per_day|num }}" inputmode="numeric"><small class="muted">{{ limits.research_sample_per_day[0] }}–{{ limits.research_sample_per_day[1] }}</small></label>
+    <label>Перепроверок в час<input name="research_checks_per_hour" value="{{ values.research_checks_per_hour|num }}" inputmode="numeric"><small class="muted">{{ limits.research_checks_per_hour[0] }}–{{ limits.research_checks_per_hour[1] }}; 1 запрос на проверку</small></label>
+    <label>Опрашивать бренд раз в, мин<input name="research_interval_min" value="{{ values.research_interval_min|num }}" inputmode="numeric"><small class="muted">{{ limits.research_interval_min[0] }}–{{ limits.research_interval_min[1] }}; применится ко всем брендам</small></label>
+    <label>Хранить объявлений бренда в час, не больше<input name="research_max_per_hour" value="{{ values.research_max_per_hour|num }}" inputmode="numeric"><small class="muted">{{ limits.research_max_per_hour[0] }}–{{ limits.research_max_per_hour[1] }}; для цен хватает</small></label>
+    <div><button class="primary">Сохранить</button></div>
+  </form>
+</section>
+
 <section class="panel" id="yours">
   <h2 style="margin-top:0">Ваши цифры</h2>
   {% if saved %}<div class="alert">Сохранено — пересчитал.</div>{% endif %}
