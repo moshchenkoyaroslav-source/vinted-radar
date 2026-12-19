@@ -204,9 +204,19 @@ def cmd_analytics(a) -> None:
 
 
 def cmd_research(a) -> None:
-    from .engine.research import add_many, parse_brands, starter_brands, stop_research
+    from .engine.research import add_all, add_many, parse_brands, starter_brands, stop_research
     app = _app(no_telegram=True)
     db = app.db
+    if a.action == "all":
+        async def go_all():
+            try:
+                return await add_all(db, app.settings, app.client)
+            finally:
+                await app.client.close()
+        res = asyncio.run(go_all())
+        print(f"Бренды в сборе: добавлено {sum(1 for _, c in res if c)}, уже были {sum(1 for _, c in res if not c)}.")
+        print("Работающий бот подхватит их в ближайшие минуты.")
+        return
     if a.action in ("start", "add"):
         brands = parse_brands(" ".join(a.brands)) or (starter_brands(app.settings)
                                                      if a.action == "start" else [])
@@ -325,7 +335,7 @@ def main(argv=None) -> None:
     s.add_argument("--days", type=int, default=365)
     s.set_defaults(fn=cmd_export_data)
     s = sub.add_parser("research", help="📊 сбор данных: start (набор) | add Бренд, … | stop [Бренд] | list")
-    s.add_argument("action", choices=["start", "add", "stop", "list"])
+    s.add_argument("action", choices=["start", "add", "all", "stop", "list"])
     s.add_argument("brands", nargs="*")
     s.set_defaults(fn=cmd_research)
     s = sub.add_parser("analytics", help="📊 вывод: стоит ли перепродавать")

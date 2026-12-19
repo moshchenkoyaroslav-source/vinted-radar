@@ -302,7 +302,8 @@ python -m vinted_radar run
 **Что включить.** Готовый набор из 8 брендов — одной командой:
 - в Telegram: `/research start`;
 - в вебе: «Аналитика» → «Сбор данных» → «📊 Включить набор»;
-- в командной строке: `python -m vinted_radar research start`.
+- в командной строке: `python -m vinted_radar research start`;
+- все популярные бренды сразу (≈ 150–250): кнопка «📊 Все бренды сразу» на странице «Аналитика» или `python -m vinted_radar research all`. Каждый бренд ≈ 1 запрос в час, лишние потом можно остановить.
 
 В наборе премиум — Stone Island, Dr. Martens, Barbour, Arc'teryx — и массовые бренды —
 Carhartt, The North Face, Ralph Lauren, Levi's — по всем категориям. Набор меняется в
@@ -512,7 +513,7 @@ ollama pull gemma3:4b
 | `capture` | сохранить образцы ответов Vinted в `fixtures.zip` (для отладки парсеров) |
 | `watch list\|add\|rm\|pause\|resume` | наблюдения (`add "carhartt jacke" --max 40 --size L`) |
 | `export` / `import файл.yaml` | перенос наблюдений и блок-листа |
-| `research start` · `research add "A, B"` · `research stop [бренд]` · `research list` | 📊 сбор данных: набор брендов, свои бренды, остановить, что собирается |
+| `research all` · `research start` · `research add "A, B"` · `research stop [бренд]` · `research list` | 📊 сбор данных: набор брендов, свои бренды, остановить, что собирается |
 | `analytics [--days 90]` | 📊 вывод «стоит ли перепродавать» по собранным данным |
 | `export-data [файл.zip]` | собранные данные для своего анализа (CSV + описание) |
 | `backup`, `password`, `info`, `settings [ключ значение]` | служебное |

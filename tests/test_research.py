@@ -663,3 +663,37 @@ def test_category_filter_across_brands(web, ctx):
     assert {x["category"] for x in jackets} == {"шапки и кепки", "куртки и пальто"}
     page = web.get("/analytics", params={"cat": "шапки и кепки"}).text
     assert "категория: <b>шапки и кепки</b>" in page
+
+
+def test_add_all_brands(db):
+    import asyncio
+
+    from vinted_radar.engine import research as R
+
+    class C:
+        async def brands(self, q):
+            return []
+
+        async def search(self, w, page):
+            if page > 2:
+                return []
+            return [mk(page * 10 + k, brand="Zorro Label" if k < 4 else f"Solo{k}") for k in range(6)]
+
+    s = Settings(db)
+    pop = R.popular_brands()
+    assert 100 <= len(pop) <= R.MAX_BRANDS and len({R.brand_key(b) for b in pop}) == len(pop)
+    assert asyncio.run(R.discover_brands(C(), pages=5, min_count=3)) == ["Zorro Label"]
+    res = asyncio.run(R.add_all(db, s, C(), discover_pages=5))
+    names = {w.name for w, _ in res}
+    assert "📊 Zorro Label" in names and "📊 Nike" in names and "📊 Stone Island" in names
+    assert sum(1 for w in db.watches() if w.research) == len(res) >= 100
+    again = asyncio.run(R.add_all(db, s, C(), discover_pages=0))
+    assert not any(c for _, c in again)                       # повторно ничего не дублируется
+
+
+def test_all_brands_button(web, ctx):
+    r = web.get("/analytics")
+    assert "Все бренды сразу" in r.text
+    r = web.post("/analytics/research/all", follow_redirects=False)
+    assert r.status_code == 303 and "bulk=1" in r.headers["location"]
+    assert "в фоне" in web.get("/analytics?bulk=1").text

@@ -143,9 +143,14 @@
     <span class="muted">{{ starter|join(', ') }}</span>
   </form>
   {% endif %}
+  <form method="post" action="/analytics/research/all" class="row" style="margin:10px 0">
+    <button class="primary" title="Около 150–250 брендов: популярные на vinted.de и те, что нашлись в свежей выдаче">📊 Все бренды сразу</button>
+    <span class="muted">{% if bulk %}Добавляю в фоне, это несколько минут (по запросу на бренд). Обновите страницу позже. {% endif %}Потом лишние можно остановить. Каждый бренд ≈ 1 запрос в час.</span>
+  </form>
   {% if st.watches %}
+  <details {{ 'open' if st.watches|length <= 12 }}><summary class="muted">Бренды в сборе: {{ st.watches|length }}</summary>
   <table>{% for w in st.watches %}{% set cov = st.coverage.get(w.id) %}<tr class="{{ 'on' if started == w.id|string }}"><td>{{ w.name }}</td><td class="muted">раз в {{ w.interval_min|num }} мин{% if cov is not none and cov < 0.9 %} · <span title="В базе — случайная часть новых объявлений (сколько их на самом деле, считаю по номерам). Цены от этого не искажаются, а «объявлений в неделю» в выводах пересчитаны на все.">в базе ≈ {{ '%.0f'|format(cov * 100) }} % новых</span>{% endif %}</td>
-    <td><form method="post" action="/analytics/research/{{ w.id }}/stop" style="margin:0"><button class="sm">Остановить</button></form></td></tr>{% endfor %}</table>
+    <td><form method="post" action="/analytics/research/{{ w.id }}/stop" style="margin:0"><button class="sm">Остановить</button></form></td></tr>{% endfor %}</table></details>
   {% endif %}
   <form method="post" action="/analytics/research" class="row" style="margin-top:10px">
     <input name="brand" id="research-brand" placeholder="Бренд или несколько через запятую" list="research-brands" style="max-width:320px" required>

@@ -745,7 +745,8 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
     async def analytics_page(request: Request, days: int = 90, seg: str = "", saved: int = 0,
                              started: str = "", brand_filter: str = Query("", alias="brand"),
                              kind_filter: str = Query("", alias="kind"),
-                             cat_filter: str = Query("", alias="cat")):
+                             cat_filter: str = Query("", alias="cat"),
+                             bulk: str = ""):
         from ..engine.analytics import MIN_SAMPLE, MIN_SOLD, VERDICT_LABEL
         from ..engine.research import category_names
         from ..engine.budget import plan
@@ -772,7 +773,7 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
                     keys=ANALYTICS_SETTINGS, labels=SETTING_LABELS, values=settings.all(),
                     brands=choices.popular_brands(), starter=starter_left(st),
                     prices=price_rows(db, st, brand_filter, kind_filter, cat_filter),
-                    price_brand=brand_filter, price_kind=kind_filter, price_cat=cat_filter,
+                    price_brand=brand_filter, price_kind=kind_filter, price_cat=cat_filter, bulk=bool(bulk),
                     categories=category_names(),
                     price_brands=sorted({w.brand_names[0] for w in st["watches"] if w.brand_names}),
                     speed=speed_info(settings, len(st["watches"])), presets=SPEED_PRESETS,
@@ -834,6 +835,17 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
         if res:
             ctx.poller.wake.set()
         return RedirectResponse("/analytics#collect", status_code=303)
+
+    @app.post("/analytics/research/all")
+    async def analytics_research_all():
+        """Все популярные бренды + найденные в живой выдаче; идёт в фоне (пара минут на id брендов)."""
+        from ..engine.research import add_all
+        if not getattr(ctx, "bulk_task", None) or ctx.bulk_task.done():
+            async def go():
+                await add_all(db, settings, ctx.client)
+                ctx.poller.wake.set()
+            ctx.bulk_task = asyncio.create_task(go(), name="research-all")
+        return RedirectResponse("/analytics?bulk=1#collect", status_code=303)
 
     @app.post("/analytics/research/{wid}/stop")
     async def analytics_research_stop(wid: int):

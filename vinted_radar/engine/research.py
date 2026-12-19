@@ -25,6 +25,7 @@ CHECK_AFTER_H = [6, 24, 48, 96, 168, 336, 720]      # часы после вык
 MATCHED_PER_DAY = 40                                 # находки обычных наблюдений в выборку
 FRESH_H = 48            # старше — «поднятое» старое объявление: в выдаче «новые» оно есть, в выборку нет
 SEED_FRESH_H = 1        # первый проход: в базу только выложенные за последний час (не искажать темп)
+MAX_BRANDS = 300       # потолок числа брендов в сборе
 SEG_VERSION = 2         # +1, когда меняются словари моделей/типов: items.seg пересчитается
 
 # Модели по брендам: (название, варианты в заголовке). Варианты — слова после norm_text.
@@ -265,6 +266,61 @@ async def add_many(db, settings, client, brands: list[str]) -> list[tuple[Watch,
 
 def starter_brands(settings) -> list[str]:
     return parse_brands(settings["research_starter"] or "")
+
+
+# Популярные на vinted.de бренды одежды и обуви. Идентификаторы не зашиты: их находит поиск по названию.
+POPULAR_BRANDS = """Nike, Adidas, Zara, H&M, Levi's, Tommy Hilfiger, Ralph Lauren, Lacoste, Puma, Reebok,
+The North Face, Patagonia, Columbia, Jack Wolfskin, Arc'teryx, Salomon, Mammut, Fjällräven, Helly Hansen,
+Stone Island, C.P. Company, Carhartt, Carhartt WIP, Dickies, Dr. Martens, Timberland, Barbour, Burberry,
+Gucci, Prada, Versace, Armani, Emporio Armani, Armani Exchange, Calvin Klein, Hugo Boss, Boss, Diesel,
+Replay, G-Star, Pepe Jeans, Wrangler, Lee, Mustang, Superdry, Fred Perry, Ben Sherman, Gant, Napapijri,
+Champion, Fila, Kappa, Umbro, Under Armour, New Balance, Asics, Converse, Vans, Jordan, Skechers,
+Birkenstock, Ugg, Crocs, Clarks, Geox, Ecco, Sketchers, Hollister, Abercrombie & Fitch, American Eagle,
+Only, Vero Moda, Jack & Jones, Selected, Pull&Bear, Bershka, Stradivarius, Mango, Massimo Dutti, Reserved,
+C&A, Tchibo, Primark, Uniqlo, Esprit, S.Oliver, Tom Tailor, Marc O'Polo, Montego, Cecil, Street One,
+Bogner, Moncler, Canada Goose, Woolrich, Colmar, Peuterey, Fjallraven, Black Diamond, Marmot, Mountain Equipment,
+Berghaus, Craghoppers, Regatta, Haglöfs, Norrøna, Schöffel, Maier Sports, Vaude, Deuter, Odlo, Icebreaker,
+Supreme, Stüssy, Off-White, Palace, Kith, A Bathing Ape, Gymshark, Alpha Industries, Ellesse, Sergio Tacchini,
+Lonsdale, Hummel, Jako, Erima, Nike ACG, Adidas Originals, Polo Ralph Lauren, Tommy Jeans, Levis Vintage,
+Pelle Pelle, Nautica, Quiksilver, Billabong, Volcom, O'Neill, Rip Curl, Roxy, Hurley, Element, DC Shoes,
+Mavi, LTB, Cross Jeans, Blend, Hilfiger Denim, Marc Jacobs, Michael Kors, Guess, Liu Jo, Desigual, Tommy Bahama,
+Armedangels, Wolford, Falke, Camel Active, Strellson, Joop, Windsor, Olymp, Eterna, Seidensticker, Brax""".replace("\n", " ")
+
+
+def popular_brands() -> list[str]:
+    return parse_brands(POPULAR_BRANDS)
+
+
+async def discover_brands(client, pages: int = 20, min_count: int = 3) -> list[str]:
+    """Бренды, которые встретились минимум min_count раз в свежих объявлениях всей площадки
+    (pages запросов, обычная выдача «сначала новые», без обхода защиты)."""
+    from collections import Counter
+    from ..db import Watch
+    w = Watch(name="discover", query="", order="newest_first").normalize()
+    cnt: Counter = Counter()
+    seen = set()
+    for p in range(1, pages + 1):
+        try:
+            items = await client.search(w, p)
+        except Exception as e:  # noqa: BLE001 — что нашли, то и берём
+            log.info("список брендов: страница %s не открылась: %s", p, e)
+            break
+        if not items:
+            break
+        for it in items:
+            if it.id not in seen and it.brand:
+                seen.add(it.id)
+                cnt[" ".join(it.brand.split())] += 1
+    return [b for b, n in cnt.most_common() if n >= min_count]
+
+
+async def add_all(db, settings, client, discover_pages: int = 20) -> list[tuple[Watch, bool]]:
+    """Все популярные бренды плюс те, что нашлись в живой выдаче. Один запрос на новый бренд (id)."""
+    found = []
+    if client is not None and discover_pages:
+        found = await discover_brands(client, discover_pages)
+    brands = parse_brands(", ".join(popular_brands() + found + starter_brands(settings)))
+    return await add_many(db, settings, client, brands[:MAX_BRANDS])
 
 
 def stop_research(db, brand: str | None = None) -> list[Watch]:
