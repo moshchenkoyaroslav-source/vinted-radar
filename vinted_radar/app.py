@@ -88,7 +88,10 @@ class App:
         await self.report_rollback()
         self._tasks.append(asyncio.create_task(self.confirm_update_later(), name="update-check"))
         waiter = asyncio.create_task(stop.wait())
-        done, _ = await asyncio.wait([waiter, *self._tasks], return_when=asyncio.FIRST_COMPLETED)
+        # update-check разовая (через 90 с подтверждает обновление и завершается): её конец не повод
+        # останавливать бота
+        watched = [t for t in self._tasks if t.get_name() != "update-check"]
+        done, _ = await asyncio.wait([waiter, *watched], return_when=asyncio.FIRST_COMPLETED)
         for t in done:
             if t is not waiter and t.exception():
                 log.error("задача %s упала: %r", t.get_name(), t.exception())

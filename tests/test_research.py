@@ -590,3 +590,23 @@ def test_analytics_cached(ctx):
     assert b is not a                                           # настройки поменялись — пересчёт
     _fill_market(ctx.db, n=10)
     assert ctx.analytics(90) is not b                           # новые данные — пересчёт
+
+
+def test_app_keeps_running_after_update_check(ctx, monkeypatch):
+    """Разовая задача подтверждения обновления завершается через 90 с — бот при этом работает."""
+    import asyncio
+
+    from vinted_radar import ops
+    monkeypatch.setattr(ops, "HEALTHY_AFTER_S", 0.05)
+
+    async def noop():
+        return None
+    ctx.client.close = noop                                     # у поддельного клиента нет close
+
+    async def go():
+        t = asyncio.create_task(ctx.run(web=False))
+        await asyncio.sleep(0.8)
+        assert not t.done(), "бот остановился сам"
+        ctx._stop.set()
+        await asyncio.wait_for(t, 10)
+    asyncio.run(go())
