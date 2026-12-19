@@ -15,7 +15,7 @@ from .util import now
 
 # таблица → (столбцы, SQL). Время — *_at / ts / first_seen / last_seen.
 TABLES: dict[str, tuple[list[str], str]] = {
-    "items": (["id", "title", "brand", "seg", "brand_id", "catalog_id", "size", "condition_id", "condition",
+    "items": (["id", "title", "brand", "seg", "kind", "brand_id", "catalog_id", "size", "condition_id", "condition",
                "price", "total_price", "currency", "favourites", "views", "status", "first_seen",
                "last_seen", "seller_id", "url"],
               "SELECT {cols} FROM items WHERE id IN (SELECT item_id FROM sample) "
@@ -90,9 +90,9 @@ def data_dictionary() -> str:
 
 def export_zip(db, days: int = 365) -> bytes:
     """Все таблицы для анализа одним zip-архивом."""
-    from .engine.analytics import fill_segs
+    from .engine.analytics import fill_kinds
     since = now() - days * 86400
-    fill_segs(db, db.q("SELECT id, brand, title, seg FROM items WHERE seg IS NULL"))   # тип вещи для items.csv
+    fill_kinds(db, db.q("SELECT id, brand, title, seg, kind FROM items WHERE seg IS NULL OR kind IS NULL"))
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for name in TABLES:

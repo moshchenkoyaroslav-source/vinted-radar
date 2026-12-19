@@ -67,6 +67,33 @@
 </section>
 {% endif %}
 
+<section class="panel" id="prices">
+  <h2 style="margin-top:0">Цены объявлений: сколько просят</h2>
+  <p class="muted" style="margin-top:0">По всем объявлениям, которые бот сохранил за 30 дней: 25 % просят меньше, половина — меньше медианы, 25 % — больше верхней цифры. Продажи для этого не нужны. Это цены, которые просят, продают обычно на 5–10 % ниже (см. «цена продажи» ниже, когда накопятся продажи).</p>
+  <form method="get" action="/analytics#prices" class="row" style="gap:8px;flex-wrap:wrap">
+    <input type="hidden" name="days" value="{{ days }}">
+    <select name="brand"><option value="">Все бренды</option>{% for b in price_brands %}<option value="{{ b }}" {{ 'selected' if b == price_brand }}>{{ b }}</option>{% endfor %}</select>
+    <select name="cat" title="сравнить цены по одной категории у всех брендов"><option value="">Любая категория</option>{% for c in categories %}<option value="{{ c }}" {{ 'selected' if c == price_cat }}>{{ c|capitalize }}</option>{% endfor %}</select>
+    <select name="kind">
+      <option value="" {{ 'selected' if not price_kind }}>Бренд, модели и типы</option>
+      <option value="brand" {{ 'selected' if price_kind == 'brand' }}>Только бренд целиком</option>
+      <option value="categories" {{ 'selected' if price_kind == 'categories' }}>Бренд × категория</option>
+      <option value="models" {{ 'selected' if price_kind == 'models' }}>Только модели</option>
+    </select>
+    <button>Показать</button>
+  </form>
+  {% if prices %}
+  <div class="scroll-x"><table>
+    <tr><th>Бренд</th><th>Модель или тип</th><th title="сохранённых объявлений">n</th><th title="25 % объявлений дешевле">25 %</th><th>медиана</th><th title="25 % объявлений дороже">75 %</th><th title="медиана за последние 7 дней">7 дней</th></tr>
+    {% for r in prices %}
+    <tr class="{{ 'on' if not r.seg and not r.cat }}"><td>{{ r.brand }}</td><td>{% if r.cat %}категория: <b>{{ r.cat }}</b>{% else %}{{ r.seg or 'весь бренд' }}{% endif %}</td><td>{{ r.n }}</td><td>{{ r.p25|money }}</td><td><b>{{ r.p50|money }}</b></td><td>{{ r.p75|money }}</td><td>{{ r.last_week|money if r.last_week else '—' }}</td></tr>{% endfor %}
+  </table></div>
+  <p class="hint">Показаны группы от {{ 5 if (price_brand or price_cat) else 10 }} объявлений (до 300 строк). Чем дольше работает сбор, тем больше групп и точнее цифры. «Любая категория» → выберите, например, «шапки и кепки»: цены на них у всех брендов встанут рядом, от дешёвых к дорогим.</p>
+  {% else %}
+  <p class="muted">Групп с достаточным числом объявлений пока нет. Подождите пару часов.</p>
+  {% endif %}
+</section>
+
 <section class="panel">
   <h2 style="margin-top:0">Сегменты</h2>
   {% if segs %}

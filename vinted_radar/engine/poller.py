@@ -12,7 +12,7 @@ from ..vinted.errors import ApiChanged, Blocked, NetworkError, RateLimited, Vint
 from ..vinted.models import Item
 from .dictionaries import DAMAGE_TERMS, FAKE_TERMS
 from .filters import Verdict, brand_matches, evaluate, find_terms, parse_countries
-from .research import FRESH_H, SEED_FRESH_H, segment_of
+from .research import FRESH_H, SEED_FRESH_H, category_of, segment_of
 from .idclock import IdClock
 from .risk import scam_signals
 from .scoring import Score, Scorer, likes_per_hour
@@ -228,7 +228,8 @@ class Poller:
                     for it in new_items:
                         if it.id in keep_ids:
                             self.db.upsert_item(it, ages[it.id])
-                            self.db.set_seg(it.id, segment_of(it.brand, it.title))
+                            self.db.set_seg(it.id, segment_of(it.brand, it.title),
+                                            category_of(it.brand, it.title))
                             self.db.add_watch_item(w.id, it.id, "seen")
                         else:          # видел, но не храню: чтобы в следующий раз не считать новым
                             self.db.add_watch_item(w.id, it.id, "skip")

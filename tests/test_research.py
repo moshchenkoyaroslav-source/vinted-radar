@@ -465,10 +465,10 @@ def test_research_poll_no_paging_and_coverage(db):
     run(poller.run_watch(db.watch(w.id)))
     assert client.calls == [1]                                  # 📊 не листает страницы
     seen, est = db.q1("SELECT seen, est FROM research_polls WHERE watch_id=?", (w.id,))
-    assert seen == 15 and est > 96                              # 30 в час × полчаса; было больше страницы
-    assert db.q1("SELECT COUNT(*) FROM watch_items WHERE watch_id=? AND state='skip'", (w.id,))[0] == 81
+    assert seen == 50 and est > 96                              # 100 в час × полчаса; было больше страницы
+    assert db.q1("SELECT COUNT(*) FROM watch_items WHERE watch_id=? AND state='skip'", (w.id,))[0] == 46
     cov = A.coverage_by_brand(db, [w.id])
-    assert 0.05 <= cov["ralph lauren"] < 0.2
+    assert 0.05 <= cov["ralph lauren"] < 0.6
     assert db.watch(w.id).interval_min == 30                    # интервал сам не меняется
 
 
@@ -477,9 +477,9 @@ def test_pick_stored_cap(db):
     w = research_watch("Levi's", interval_min=60)
     items = [mk(i) for i in range(1, 201)]
     t = now()
-    assert len(r.pick_stored(w, items, t - 3600)) == 30          # 30 в час по умолчанию
-    assert len(r.pick_stored(w, items, t - 2 * 3600)) == 60
-    assert len(r.pick_stored(w, items, t - 60)) == 30            # внеочередной опрос — как обычный
+    assert len(r.pick_stored(w, items, t - 3600)) == 100         # 100 в час по умолчанию
+    assert len(r.pick_stored(w, items, t - 2 * 3600)) == 200
+    assert len(r.pick_stored(w, items, t - 60)) == 100           # внеочередной опрос — как обычный
     assert len(r.pick_stored(w, items[:10], t - 3600)) == 10
     s.set("research_max_per_hour", 0)                            # 0 — без ограничения
     assert len(r.pick_stored(w, items, t - 3600)) == 200
@@ -498,15 +498,15 @@ def test_seg_cached_and_versioned(db, monkeypatch):
     from vinted_radar.engine import research as R
     db.upsert_item(mk(1, title="Carhartt Detroit Jacket"))
     db.upsert_item(mk(2, title="Carhartt Shorts"))
-    rows = db.q("SELECT id, brand, title, seg FROM items")
+    rows = db.q("SELECT id, brand, title, seg, kind FROM items")
     assert A.fill_segs(db, rows) == {1: "Detroit", 2: "· шорты"}
     assert {r[0]: r[1] for r in db.q("SELECT id, seg FROM items")} == {1: "Detroit", 2: "· шорты"}
     calls = []
     monkeypatch.setattr(A, "segment_of", lambda b, t: calls.append(t) or "x")
-    A.fill_segs(db, db.q("SELECT id, brand, title, seg FROM items"))
+    A.fill_segs(db, db.q("SELECT id, brand, title, seg, kind FROM items"))
     assert calls == []                                           # второй раз из базы
     monkeypatch.setattr(A, "SEG_VERSION", R.SEG_VERSION + 1)     # словари поменялись
-    assert A.fill_segs(db, db.q("SELECT id, brand, title, seg FROM items")) == {1: "x", 2: "x"}
+    assert A.fill_segs(db, db.q("SELECT id, brand, title, seg, kind FROM items")) == {1: "x", 2: "x"}
     assert len(calls) == 2
 
 
@@ -623,7 +623,43 @@ def test_speed_panel_and_presets(web, ctx):
                                        "research_interval_min": "5", "research_max_per_hour": "abc"},
              follow_redirects=False)
     assert ctx.settings["research_sample_per_day"] == 600 and ctx.settings["research_checks_per_hour"] == 5
-    assert ctx.settings["research_interval_min"] == 15 and ctx.settings["research_max_per_hour"] == 30
+    assert ctx.settings["research_interval_min"] == 15 and ctx.settings["research_max_per_hour"] == 100
     assert {w.interval_min for w in ctx.db.watches() if w.research} == {15.0}
     assert "очередь будет расти" in web.get("/analytics").text          # 5 проверок/ч на 600 вещей в день
     assert ctx.settings["research_track_finds"] is True                 # чужие настройки на месте
+
+
+def test_price_table_and_page(web, ctx):
+    w = _fill_market(ctx.db, brand="Carhartt", n=40, ask=50.0, title="Carhartt Detroit Jacket")
+    w2 = _fill_market(ctx.db, brand="Carhartt", n=20, ask=20.0, title="Carhartt Mütze")
+    rows = A.price_table(ctx.db, [w.id, w2.id])
+    brand = next(r for r in rows if r.seg is None)
+    det = next(r for r in rows if r.seg == "Detroit")
+    assert brand.n == 60 and det.n == 40
+    assert 45 <= det.p50 <= 55 and det.p25 < det.p50 < det.p75
+    assert brand.p50 < det.p50                                   # дешёвые шапки тянут бренд вниз
+    r = web.get("/analytics")
+    assert "Цены объявлений" in r.text and "Detroit" in r.text and "весь бренд" in r.text
+    r = web.get("/analytics", params={"brand": "Carhartt", "kind": "models"})
+    assert "Detroit" in r.text.split('id="prices"')[1].split("Сегменты")[0]
+    j = web.get("/api/prices", params={"brand": "carhartt", "kind": "brand"}).json()
+    assert len(j) == 1 and j[0]["n"] == 60 and j[0]["segment"] is None
+
+
+def test_category_filter_across_brands(web, ctx):
+    from vinted_radar.engine import research as R
+    assert R.category_of("Carhartt", "Carhartt Detroit Jacket") == "куртки и пальто"   # у модели тоже есть категория
+    assert "шапки и кепки" in R.category_names() and len(R.category_names()) == 16
+    w1 = _fill_market(ctx.db, brand="Carhartt", n=20, ask=20.0, title="Carhartt Mütze")
+    w2 = _fill_market(ctx.db, brand="Stone Island", n=20, ask=60.0, title="Stone Island Mütze")
+    w3 = _fill_market(ctx.db, brand="Carhartt", n=20, ask=90.0, title="Carhartt Detroit Jacket")
+    rows = A.price_table(ctx.db, [w1.id, w2.id, w3.id])
+    caps = [r for r in rows if r.cat == "шапки и кепки"]
+    assert {r.brand for r in caps} == {"Carhartt", "Stone Island"}
+    j = web.get("/api/prices", params={"cat": "шапки и кепки"}).json()
+    assert [x["brand"] for x in j] == ["Carhartt", "Stone Island"]            # от дешёвых к дорогим
+    assert all(x["category"] == "шапки и кепки" for x in j) and j[0]["median"] < j[1]["median"]
+    jackets = web.get("/api/prices", params={"brand": "Carhartt", "kind": "categories"}).json()
+    assert {x["category"] for x in jackets} == {"шапки и кепки", "куртки и пальто"}
+    page = web.get("/analytics", params={"cat": "шапки и кепки"}).text
+    assert "категория: <b>шапки и кепки</b>" in page

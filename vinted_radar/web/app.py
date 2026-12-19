@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 from html import escape
 
-from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi import FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (HTMLResponse, JSONResponse, PlainTextResponse,
                                RedirectResponse, Response)
@@ -157,6 +157,30 @@ def speed_info(settings, n_brands: int) -> dict:
     return {"need": need, "checks": checks, "searches": searches, "total": searches + checks,
             "ok": checks >= need, "warn": float(settings["requests_per_hour_warn"] or 0),
             "items_2w": int(min(sample, checks * 24 / CHECKS_PER_ITEM) * 14)}
+
+
+def price_rows(db, st: dict, brand: str = "", kind: str = "", cat: str = "") -> list:
+    """Таблица цен объявлений для страницы «Аналитика»: фильтр по бренду, виду строк и категории.
+
+    kind: brand — бренд целиком · models — модели · categories — бренд × категория.
+    cat: одна категория («шапки и кепки») — цены по ней у всех брендов рядом."""
+    from ..engine.analytics import price_table
+    from ..engine.research import brand_key
+    rows = price_table(db, [w.id for w in st["watches"]], 30, 5 if (brand or cat) else 10)
+    if brand:
+        rows = [r for r in rows if brand_key(r.brand) == brand_key(brand)]
+    if cat:
+        rows = [r for r in rows if r.cat == cat]
+        rows.sort(key=lambda r: r.p50)                    # от дешёвых брендов к дорогим
+    elif kind == "brand":
+        rows = [r for r in rows if r.seg is None and r.cat is None]
+    elif kind == "models":
+        rows = [r for r in rows if r.seg and not r.seg.startswith("·")]
+    elif kind == "categories":
+        rows = [r for r in rows if r.cat]
+    else:                                                 # по умолчанию без строк «бренд × категория»
+        rows = [r for r in rows if not r.cat]
+    return rows[:300]
 
 
 def starter_left(st: dict) -> list[str]:
@@ -719,8 +743,11 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
     # ---------------------------------------------------------------- 📊 аналитика
     @app.get("/analytics", response_class=HTMLResponse)
     async def analytics_page(request: Request, days: int = 90, seg: str = "", saved: int = 0,
-                             started: str = ""):
+                             started: str = "", brand_filter: str = Query("", alias="brand"),
+                             kind_filter: str = Query("", alias="kind"),
+                             cat_filter: str = Query("", alias="cat")):
         from ..engine.analytics import MIN_SAMPLE, MIN_SOLD, VERDICT_LABEL
+        from ..engine.research import category_names
         from ..engine.budget import plan
         from .charts import share_bars, sold_curve
         days = days if days in (30, 90, 180, 365) else 90
@@ -744,6 +771,10 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
                     MIN_SAMPLE=MIN_SAMPLE, saved=saved, started=started,
                     keys=ANALYTICS_SETTINGS, labels=SETTING_LABELS, values=settings.all(),
                     brands=choices.popular_brands(), starter=starter_left(st),
+                    prices=price_rows(db, st, brand_filter, kind_filter, cat_filter),
+                    price_brand=brand_filter, price_kind=kind_filter, price_cat=cat_filter,
+                    categories=category_names(),
+                    price_brands=sorted({w.brand_names[0] for w in st["watches"] if w.brand_names}),
                     speed=speed_info(settings, len(st["watches"])), presets=SPEED_PRESETS,
                     limits=SPEED_LIMITS, speed_saved=request.query_params.get("speed"))
 
@@ -810,6 +841,13 @@ def create_app(ctx) -> FastAPI:  # noqa: C901 — один модуль марш
         if w and w.research:
             db.set_watch_active(wid, False)
         return RedirectResponse("/analytics#collect", status_code=303)
+
+    @app.get("/api/prices")
+    async def api_prices(brand: str = "", kind: str = "", cat: str = ""):
+        st = ctx.research.status()
+        return [{"brand": r.brand, "segment": r.seg, "category": r.cat, "n": r.n, "p25": r.p25,
+                 "median": r.p50, "p75": r.p75, "median_7d": r.last_week}
+                for r in price_rows(db, st, brand, kind, cat)]
 
     @app.get("/api/analytics")
     async def api_analytics(days: int = 90):

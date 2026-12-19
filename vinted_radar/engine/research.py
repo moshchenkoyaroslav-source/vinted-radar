@@ -25,7 +25,7 @@ CHECK_AFTER_H = [6, 24, 48, 96, 168, 336, 720]      # часы после вык
 MATCHED_PER_DAY = 40                                 # находки обычных наблюдений в выборку
 FRESH_H = 48            # старше — «поднятое» старое объявление: в выдаче «новые» оно есть, в выборку нет
 SEED_FRESH_H = 1        # первый проход: в базу только выложенные за последний час (не искажать темп)
-SEG_VERSION = 1         # +1, когда меняются словари моделей/типов: items.seg пересчитается
+SEG_VERSION = 2         # +1, когда меняются словари моделей/типов: items.seg пересчитается
 
 # Модели по брендам: (название, варианты в заголовке). Варианты — слова после norm_text.
 MODELS: dict[str, list[tuple[str, list[str]]]] = {
@@ -174,17 +174,27 @@ def kind_of(title: str | None) -> str | None:
     return None
 
 
+def category_of(brand: str | None, title: str | None) -> str | None:
+    """Категория вещи по заголовку («шапки и кепки», «куртки и пальто»…) — у любой вещи,
+    в том числе с узнанной моделью. Название бренда («Polo» в Polo Ralph Lauren) не мешает."""
+    t = f" {norm_text(title)} "
+    for phrase in ("polo ralph lauren", "polo by ralph lauren", norm_text(brand), brand_key(brand)):
+        if phrase:
+            t = t.replace(f" {phrase} ", " ")
+    return kind_of(t)
+
+
 def segment_of(brand: str | None, title: str | None) -> str | None:
     """Модель, а если она не узнана — тип вещи: «Detroit» или «· куртки и пальто»."""
     m = model_of(brand, title)
     if m:
         return m
-    t = f" {norm_text(title)} "
-    for phrase in ("polo ralph lauren", "polo by ralph lauren", norm_text(brand), brand_key(brand)):
-        if phrase:
-            t = t.replace(f" {phrase} ", " ")     # «Polo Ralph Lauren Jacke»: «polo» — это бренд
-    k = kind_of(t)
+    k = category_of(brand, title)
     return f"· {k}" if k else None
+
+
+def category_names() -> list[str]:
+    return [k[0] for k in KINDS]
 
 
 def parse_brands(text: str) -> list[str]:

@@ -74,7 +74,7 @@ DEFAULTS: dict = {
     "research_checks_per_hour": 25,   # перепроверок выборки в час (каждая — 1 запрос к Vinted)
     "research_track_finds": True,     # находки обычных наблюдений тоже перепроверять (до 40 в день)
     "research_interval_min": 60,      # 📊-наблюдение опрашивает бренд раз в N мин
-    "research_max_per_hour": 30,      # 📊: в базу не больше N новых объявлений бренда в час
+    "research_max_per_hour": 100,     # 📊: в базу не больше N новых объявлений бренда в час
     # 📊 набор брендов: выбран 16.12.2026 по живому срезу vinted.de; /research start
     "research_starter": "Stone Island, Dr. Martens, Barbour, Arc'teryx, Carhartt, The North Face, "
                         "Ralph Lauren, Levi's",

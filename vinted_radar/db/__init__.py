@@ -158,6 +158,10 @@ MIGRATIONS: list[str] = [
     CREATE INDEX rp_watch ON research_polls(watch_id, ts);
     ALTER TABLE items ADD COLUMN seg TEXT;   -- модель или тип вещи (research.segment_of), '' — не узнали
     """,
+    # 8 — категория вещи (шапки, куртки…) у каждого объявления, независимо от модели
+    """
+    ALTER TABLE items ADD COLUMN kind TEXT;  -- research.category_of, '' — не узнали
+    """,
 ]
 
 
@@ -374,8 +378,8 @@ class Database:
         return {r[0]: r[1] for r in self.q(
             "SELECT item_id, created_at FROM watch_items WHERE watch_id=? AND state='pending'", (wid,))}
 
-    def set_seg(self, iid: int, seg: str | None) -> None:
-        self.x("UPDATE items SET seg=? WHERE id=?", (seg or "", iid))
+    def set_seg(self, iid: int, seg: str | None, kind: str | None = None) -> None:
+        self.x("UPDATE items SET seg=?, kind=? WHERE id=?", (seg or "", kind or "", iid))
 
     def item(self, iid: int) -> sqlite3.Row | None:
         return self.q1("SELECT * FROM items WHERE id=?", (iid,))

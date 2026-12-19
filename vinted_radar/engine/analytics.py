@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 
 from ..util import median, now
 from .market import quantile
-from .research import SEG_VERSION, brand_key, segment_of
+from .research import SEG_VERSION, brand_key, category_of, segment_of
 
 DAY = 86400.0
 PRICE_BUCKETS = [(0, 0.8, "дешевле рынка на 20 %+"), (0.8, 0.95, "чуть дешевле рынка"),
@@ -103,29 +103,37 @@ class Obs:
     rel: float | None = None      # цена / медиана сегмента
 
 
-def fill_segs(db, rows) -> dict[int, str | None]:
-    """id → модель/тип вещи. Посчитанное хранится в items.seg: заголовков за месяц — сотни тысяч,
-    а Pi разбирает их в разы медленнее ноутбука. Словари поменялись (SEG_VERSION) — пересчёт."""
+def fill_kinds(db, rows) -> tuple[dict[int, str | None], dict[int, str | None]]:
+    """id → (модель/тип вещи, категория). Посчитанное хранится в items.seg и items.kind:
+    заголовков за месяц — сотни тысяч, а Pi разбирает их в разы медленнее ноутбука.
+    Словари поменялись (SEG_VERSION) — пересчёт."""
     if db.get_setting("seg_version") != SEG_VERSION:
-        db.x("UPDATE items SET seg=NULL WHERE seg IS NOT NULL")
+        db.x("UPDATE items SET seg=NULL, kind=NULL")
         db.set_setting("seg_version", SEG_VERSION)
-        rows = [dict(r, seg=None) for r in rows]
-    out, todo = {}, []
+        rows = [{**dict(r), "seg": None, "kind": None} for r in rows]
+    segs, kinds, todo = {}, {}, []
     for r in rows:
-        s = r["seg"]
-        if s is None:
+        keys = r.keys()
+        s, k = r["seg"], (r["kind"] if "kind" in keys else "")
+        if s is None or k is None:
             s = segment_of(r["brand"], r["title"]) or ""
-            todo.append((s, r["id"]))
-        out[r["id"]] = s or None
+            k = category_of(r["brand"], r["title"]) or ""
+            todo.append((s, k, r["id"]))
+        segs[r["id"]] = s or None
+        kinds[r["id"]] = k or None
     if todo:
         with db.tx():
-            db.conn.executemany("UPDATE items SET seg=? WHERE id=?", todo)
-    return out
+            db.conn.executemany("UPDATE items SET seg=?, kind=? WHERE id=?", todo)
+    return segs, kinds
+
+
+def fill_segs(db, rows) -> dict[int, str | None]:
+    return fill_kinds(db, rows)[0]
 
 
 def load_obs(db, days: int = 90, source: str | None = "research", t: float | None = None) -> list[Obs]:
     t = t or now()
-    sql = """SELECT s.*, i.id, i.brand, i.title, i.seg, i.size, i.condition_id, i.catalog_id,
+    sql = """SELECT s.*, i.id, i.brand, i.title, i.seg, i.kind, i.size, i.condition_id, i.catalog_id,
                     i.favourites
              FROM sample s JOIN items i ON i.id=s.item_id WHERE s.enrolled_at >= ?"""
     args: list = [t - days * DAY]
@@ -153,19 +161,21 @@ def load_obs(db, days: int = 90, source: str | None = "research", t: float | Non
 
 
 def asks(db, research_ids: list[int], days: int = 30, t: float | None = None) -> list[tuple]:
-    """(id, brand, title, price, first_seen, модель/тип) объявлений, которые сохранили
+    """(id, brand, title, price, first_seen, модель/тип, категория) объявлений, которые сохранили
     📊-наблюдения (без «поднятых» старых и без тех, что сверх research_max_per_hour)."""
     if not research_ids:
         return []
     t = t or now()
     marks = ",".join("?" * len(research_ids))
-    rows = db.q(f"""SELECT DISTINCT i.id, i.brand, i.title, i.price, i.first_seen, i.seg FROM items i
+    rows = db.q(f"""SELECT DISTINCT i.id, i.brand, i.title, i.price, i.first_seen, i.seg, i.kind
+                    FROM items i
                     JOIN watch_items wi ON wi.item_id=i.id
                     WHERE wi.watch_id IN ({marks}) AND wi.state='seen'
                       AND i.first_seen >= ? AND i.price > 0""",
                 [*research_ids, t - days * DAY])
-    segs = fill_segs(db, rows)
-    return [(r["id"], r["brand"], r["title"], r["price"], r["first_seen"], segs[r["id"]]) for r in rows]
+    segs, kinds = fill_kinds(db, rows)
+    return [(r["id"], r["brand"], r["title"], r["price"], r["first_seen"], segs[r["id"]],
+             kinds[r["id"]]) for r in rows]
 
 
 # ================================================================ сегменты
@@ -367,6 +377,47 @@ def segments(db, settings, research_ids: list[int], days: int = 90, min_n: int =
                 out.append(build_segment(name, m, mo, rows_by_model.get(m, []), settings, span, c))
     rank = {"yes": 0, "weak": 1, "slow": 2, "rare": 3, "no": 4, "data": 5}
     out.sort(key=lambda s: (rank[s.verdict], -(s.econ.per_hour if s.econ else -1e9), -s.n))
+    return out
+
+
+@dataclass
+class PriceRow:
+    brand: str
+    seg: str | None              # модель/тип; None — бренд целиком или категория
+    n: int
+    p25: float
+    p50: float
+    p75: float
+    last_week: float | None = None   # медиана за последние 7 дней — видно, дорожает ли
+    cat: str | None = None           # категория («шапки и кепки») — строка «бренд × категория»
+
+
+def price_table(db, research_ids: list[int], days: int = 30, min_n: int = 10,
+                t: float | None = None) -> list[PriceRow]:
+    """Цены объявлений (что просят) по бренду и по модели/типу: 25 % · медиана · 75 %.
+    Считается по всем сохранённым объявлениям 📊-наблюдений, продажи для этого не нужны."""
+    t = t or now()
+    groups: dict[tuple, list[tuple[float, float]]] = {}      # (бренд, модель/тип, категория)
+    names: dict[str, dict[str, int]] = {}
+    for r in asks(db, research_ids, days, t):
+        bk = brand_key(r[1])
+        names.setdefault(bk, {}).setdefault(r[1] or "—", 0)
+        names[bk][r[1] or "—"] += 1
+        groups.setdefault((bk, None, None), []).append((r[3], r[4]))
+        if r[5]:
+            groups.setdefault((bk, r[5], None), []).append((r[3], r[4]))
+        if r[6]:
+            groups.setdefault((bk, None, r[6]), []).append((r[3], r[4]))
+    out = []
+    for (bk, seg, cat), vals in groups.items():
+        if len(vals) < min_n:
+            continue
+        prices = sorted(v[0] for v in vals)
+        recent = sorted(v[0] for v in vals if v[1] >= t - 7 * DAY)
+        out.append(PriceRow(max(names[bk], key=names[bk].get), seg, len(prices),
+                            quantile(prices, 0.25), quantile(prices, 0.5), quantile(prices, 0.75),
+                            quantile(recent, 0.5) if len(recent) >= 5 else None, cat))
+    out.sort(key=lambda r: (r.brand.lower(), r.seg is not None, r.cat is not None, -r.n))
     return out
 
 
